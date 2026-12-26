@@ -117,17 +117,7 @@ export async function postChatMessage(params: {
     throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid chat message');
   }
 
-  const [match] = await db
-    .select({ id: matches.id, cycle: matches.cycle })
-    .from(matches)
-    .where(eq(matches.id, params.matchId))
-    .limit(1);
-
-  if (!match) {
-    throw new HttpError(404, `Match '${params.matchId}' not found`);
-  }
-
-  // 2. Per-user sliding-window rate limit (5 msgs / 10s -> 429) BEFORE moderation/DB
+  // 2. Per-user sliding-window rate limit (5 msgs / 10s -> 429) BEFORE moderation and Neon DB
   const rate = await checkChatRateLimit(params.userId);
   if (!rate.allowed) {
     throw new HttpError(
@@ -136,6 +126,16 @@ export async function postChatMessage(params: {
       { retryAfterSeconds: rate.retryAfterSeconds },
       'RATE_LIMITED'
     );
+  }
+
+  const [match] = await db
+    .select({ id: matches.id, cycle: matches.cycle })
+    .from(matches)
+    .where(eq(matches.id, params.matchId))
+    .limit(1);
+
+  if (!match) {
+    throw new HttpError(404, `Match '${params.matchId}' not found`);
   }
 
   // 3. 2-Layer fail-closed moderation gate (422 -> NEVER saved or broadcast)

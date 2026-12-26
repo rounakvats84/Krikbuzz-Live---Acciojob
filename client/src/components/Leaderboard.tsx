@@ -4,6 +4,7 @@ import type { LeaderboardEntry } from '../types';
 
 interface LeaderboardProps {
   entries: LeaderboardEntry[];
+  cycleEntries?: LeaderboardEntry[];
   allTimeEntries: LeaderboardEntry[];
   currentUserId?: string;
   loading: boolean;
@@ -11,12 +12,16 @@ interface LeaderboardProps {
 
 export function Leaderboard({
   entries,
+  cycleEntries,
   allTimeEntries,
   currentUserId,
   loading,
 }: LeaderboardProps) {
-  const [scope, setScope] = useState<'cycle' | 'all'>('cycle');
-  const rows = scope === 'cycle' ? entries : allTimeEntries;
+  // Default to persistent Match Total (entries / retained cycles) so points earned on
+  // Innings 2 Over 5 NEVER vanish 3 seconds later when the demo rolls to cycle + 1.
+  const [scope, setScope] = useState<'match' | 'cycle'>('match');
+  const matchRows = entries.length > 0 ? entries : allTimeEntries;
+  const rows = scope === 'match' ? matchRows : (cycleEntries ?? []);
 
   return (
     <section
@@ -31,21 +36,21 @@ export function Leaderboard({
         <div className="flex rounded-lg bg-slate-950 p-0.5 text-[11px]">
           <button
             type="button"
+            onClick={() => setScope('match')}
+            className={`rounded-md px-2 py-1 font-medium transition ${
+              scope === 'match' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Match Total
+          </button>
+          <button
+            type="button"
             onClick={() => setScope('cycle')}
             className={`rounded-md px-2 py-1 font-medium transition ${
               scope === 'cycle' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
-            This Match
-          </button>
-          <button
-            type="button"
-            onClick={() => setScope('all')}
-            className={`rounded-md px-2 py-1 font-medium transition ${
-              scope === 'all' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            All Cycles
+            This Cycle
           </button>
         </div>
       </div>
@@ -67,6 +72,7 @@ export function Leaderboard({
             return (
               <li
                 key={entry.userId}
+                data-testid={`leaderboard-row-${entry.userId}`}
                 className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${
                   isMe
                     ? 'border-emerald-500/50 bg-emerald-500/10'

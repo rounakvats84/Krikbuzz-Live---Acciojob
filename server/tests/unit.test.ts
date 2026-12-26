@@ -20,6 +20,7 @@ import {
   buildDeterministicInningsSummary,
   buildFactSheetFromRows,
   pluralize,
+  sanitizeBallCommentary,
   summaryMentionsExactScore,
   verifyAskDraft,
   verifyBallCommentaryGrounded,
@@ -33,6 +34,15 @@ import {
 import type { SerializedBall, WsHub } from '../src/ws/wsHub.js';
 import { buildProviderRequestBody, callFastLLM, callSmartLLM } from '../src/config/ai.js';
 import { buildMatchWsUrl, deriveWsBaseUrl } from '../../client/src/utils/wsUrl.js';
+import {
+  getNextPredictableTarget as clientGetNextPredictableTarget,
+  isPredictionTargetOpen as clientIsPredictionTargetOpen,
+} from '../../client/src/utils/predictionWindow.js';
+import {
+  getNextPredictableTarget,
+  isPredictionTargetOpen,
+  type PredictionMatchState,
+} from '../src/engine/predictionWindow.js';
 import { withDbRetry } from '../src/config/db.js';
 import { moderateContent, runLayer1Moderation } from '../src/services/moderationService.js';
 import { scorePrediction } from '../src/services/predictionScoring.js';
@@ -799,6 +809,50 @@ describe('Unit Tests — 4. Upgraded Multi-Layer Moderation (English Explicit + 
         timeoutMs: 300,
       })
     ).rejects.toThrow();
+
+    // NVIDIA NIM request body sets stream:false, max_tokens>=1024, reasoning_budget, and strips Groq-only fields
+    const nimBody = buildProviderRequestBody(
+      {
+        baseUrl: 'https://integrate.api.nvidia.com/v1',
+        apiKey: 'nvapi-test-key-1234567890',
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      },
+      [{ role: 'user', content: 'commentary' }],
+      { maxTokens: 512, purpose: 'commentary', reasoningEffort: 'low' }
+    );
+    expect(nimBody.stream).toBe(false);
+    expect(nimBody.max_tokens).toBe(1024);
+    expect(nimBody.reasoning_budget).toBe(128);
+    expect(nimBody.reasoning_effort).toBeUndefined();
+    // NVIDIA NIM commentary sanitization & false-duck / foreign-team guardrail checks
+    const glued =
+      'V. Kohli smashes H. Rana for four, taking the total to 18!V. Kohli smashes H. Rana for four, taking the total to 18!';
+    expect(sanitizeBallCommentary(glued)).toBe(
+      'V. Kohli smashes H. Rana for four, taking the total to 18!'
+    );
+    const wicketBall = {
+      over: 2,
+      ballInOver: 4,
+      legalBallNumber: 4,
+      isLegal: true,
+      runsOffBat: 0,
+      extrasRuns: 0,
+      totalRuns: 0,
+      isWicket: true,
+      batter: 'V. Kohli',
+      bowler: 'H. Rana',
+      scoreAfter: { runs: 18, wickets: 1, oversDisplay: '1.4', target: null, innings: 1, status: 'live' as const },
+    };
+    expect(verifyBallCommentaryGrounded(glued, wicketBall)).toBe(false);
+    expect(
+      verifyBallCommentaryGrounded('H. Rana strikes! V. Kohli caught for a duck at 18/1.', wicketBall)
+    ).toBe(false);
+    expect(
+      verifyBallCommentaryGrounded('Perera departs as South Africa strike early!', wicketBall)
+    ).toBe(false);
+    expect(
+      verifyBallCommentaryGrounded('H. Rana strikes! V. Kohli is caught as the score moves to 18/1!', wicketBall)
+    ).toBe(true);
   });
 
   it('wsUrl helpers cleanly convert http:// -> ws:// and https:// -> wss:// for Phase 3 deployment portability', () => {
@@ -1214,5 +1268,82 @@ describe('Unit Tests — 5. Phase 2A Cleanup (Batting Order Integrity, Pluraliza
       resetCommentaryCooldownForTests();
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));
     }
+  });
+});
+
+describe('Unit Tests — 6. Prediction State Machine & Lookahead Window (Cases A–D + over_started Reset)', () => {
+  it('resets overStarted to false after the 6th legal ball so Over 2 stays open until its first delivery', () => {
+    let state = baseMatchState({ oversPerInnings: 5 });
+    for (let i = 0; i < 6; i++) {
+      const res = applyDelivery(state, { runs: 1 });
+      state = res.nextState;
+    }
+    expect(state.currentOver).toBe(2);
+    expect(state.legalBallsInOver).toBe(0);
+    expect(state.overStarted).toBe(false);
+    expect(state.status).toBe('live');
+
+    const matchView: PredictionMatchState = {
+      id: 'demo',
+      ...state,
+    };
+    expect(getNextPredictableTarget(matchView)).toEqual({
+      cycle: 1,
+      innings: 1,
+      over: 2,
+      label: 'Over 2',
+      isLookahead: false,
+    });
+    expect(isPredictionTargetOpen(matchView, { cycle: 1, innings: 1, over: 2 }).open).toBe(true);
+    expect(isPredictionTargetOpen(matchView, { cycle: 1, innings: 1, over: 1 }).open).toBe(false);
+    expect(clientGetNextPredictableTarget(matchView).over).toBe(2);
+    expect(clientIsPredictionTargetOpen(matchView, { cycle: 1, innings: 1, over: 2 }).open).toBe(true);
+  });
+
+  it('opens lookahead targets identically on backend and frontend across Cases A, B, C, and D', () => {
+    const base: PredictionMatchState = {
+      id: 'demo',
+      cycle: 7,
+      innings: 1,
+      currentOver: 1,
+      legalBallsInOver: 0,
+      overStarted: false,
+      oversPerInnings: 5,
+      status: 'live',
+    };
+
+    // Case A: Over 1 not started -> Over 1 open
+    expect(getNextPredictableTarget(base)).toEqual(clientGetNextPredictableTarget(base));
+    expect(getNextPredictableTarget(base)).toMatchObject({ cycle: 7, innings: 1, over: 1, label: 'Over 1', isLookahead: false });
+
+    // Case B: Over 1 started -> Over 2 open
+    const caseB: PredictionMatchState = { ...base, overStarted: true, legalBallsInOver: 1 };
+    expect(getNextPredictableTarget(caseB)).toEqual(clientGetNextPredictableTarget(caseB));
+    expect(getNextPredictableTarget(caseB)).toMatchObject({ cycle: 7, innings: 1, over: 2, label: 'Over 2', isLookahead: false });
+
+    // Case C (live Over 5 started in Innings 1) -> Inn 2 · Over 1 open
+    const caseCLive: PredictionMatchState = { ...base, innings: 1, currentOver: 5, overStarted: true, legalBallsInOver: 1 };
+    expect(getNextPredictableTarget(caseCLive)).toEqual(clientGetNextPredictableTarget(caseCLive));
+    expect(getNextPredictableTarget(caseCLive)).toMatchObject({ cycle: 7, innings: 2, over: 1, label: 'Inn 2 · Over 1', isLookahead: true });
+    expect(isPredictionTargetOpen(caseCLive, { cycle: 7, innings: 2, over: 1 }).open).toBe(true);
+    expect(isPredictionTargetOpen(caseCLive, { cycle: 7, innings: 1, over: 5 }).open).toBe(false);
+
+    // Case C (innings_break) -> Inn 2 · Over 1 open
+    const caseCBreak: PredictionMatchState = { ...base, innings: 1, currentOver: 6, overStarted: false, status: 'innings_break' };
+    expect(getNextPredictableTarget(caseCBreak)).toEqual(clientGetNextPredictableTarget(caseCBreak));
+    expect(getNextPredictableTarget(caseCBreak)).toMatchObject({ cycle: 7, innings: 2, over: 1, label: 'Inn 2 · Over 1', isLookahead: false });
+
+    // Case D (live Over 5 started in Innings 2) -> Next Match · Over 1 (cycle 8) open
+    const caseDLive: PredictionMatchState = { ...base, innings: 2, currentOver: 5, overStarted: true, legalBallsInOver: 2 };
+    expect(getNextPredictableTarget(caseDLive)).toEqual(clientGetNextPredictableTarget(caseDLive));
+    expect(getNextPredictableTarget(caseDLive)).toMatchObject({ cycle: 8, innings: 1, over: 1, label: 'Next Match · Over 1', isLookahead: true });
+    expect(isPredictionTargetOpen(caseDLive, { cycle: 8, innings: 1, over: 1 }).open).toBe(true);
+    expect(isPredictionTargetOpen(caseDLive, { cycle: 7, innings: 2, over: 5 }).open).toBe(false);
+
+    // Case D (completed) -> Next Match · Over 1 (cycle 8) open
+    const caseDComp: PredictionMatchState = { ...base, innings: 2, currentOver: 6, overStarted: false, status: 'completed' };
+    expect(getNextPredictableTarget(caseDComp)).toEqual(clientGetNextPredictableTarget(caseDComp));
+    expect(getNextPredictableTarget(caseDComp)).toMatchObject({ cycle: 8, innings: 1, over: 1, label: 'Next Match · Over 1', isLookahead: true });
+    expect(isPredictionTargetOpen(caseDComp, { cycle: 8, innings: 1, over: 1 }).open).toBe(true);
   });
 });

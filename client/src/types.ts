@@ -86,6 +86,14 @@ export interface PredictionItem {
   status: PredictionStatus;
   createdAt: string;
   scoredAt: string | null;
+  actualRuns?: number;
+}
+
+export interface ScoredPredictionEventItem {
+  userId: string;
+  predictionId: string;
+  bucket: PredictionBucket;
+  pointsAwarded: number;
 }
 
 export interface LeaderboardEntry {
@@ -126,7 +134,24 @@ export type WsFrame =
   | { type: 'ball'; matchId: string; ball: BallItem; match: MatchItem }
   | { type: 'commentary_update'; matchId: string; seq: number; commentary: string }
   | { type: 'chat'; matchId: string; message: ChatMessageItem }
-  | { type: 'leaderboard_update'; matchId: string; cycle: number; entries: LeaderboardEntry[] }
+  | {
+      type: 'leaderboard_update';
+      matchId: string;
+      cycle: number;
+      entries: LeaderboardEntry[];
+      leaderboard?: LeaderboardEntry[];
+      cycleEntries?: LeaderboardEntry[];
+    }
+  | {
+      type: 'predictions_scored';
+      matchId: string;
+      cycle: number;
+      innings: number;
+      over: number;
+      actualRuns: number;
+      actualBucket: PredictionBucket;
+      results: ScoredPredictionEventItem[];
+    }
   | { type: 'match_state'; matchId: string; match: MatchItem }
   | { type: 'cycle_reset'; matchId: string; cycle: number; message: string }
   | {

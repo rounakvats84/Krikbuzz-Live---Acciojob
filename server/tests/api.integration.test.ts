@@ -9,6 +9,7 @@ import { db } from '../src/config/db.js';
 import { redis } from '../src/config/redis.js';
 import { balls, chatMessages, inningsSummaries, matches, predictions, pushSubscriptions, users } from '../src/db/schema.js';
 import { SEEDED_ACCOUNTS } from '../src/db/seed.js';
+import { runRetentionSweep } from '../src/engine/ballProcessor.js';
 import { askTheMatch, generateInningsSummaryAsync } from '../src/services/aiService.js';
 import { settleOverPredictions } from '../src/services/predictionService.js';
 import { setPushTransportForTests } from '../src/services/pushService.js';
@@ -293,7 +294,8 @@ describe('API Contract & Integration Tests (Neon Postgres + Local Docker Redis)'
     // Wait briefly for initial replay handshake to enter 'live'
     await new Promise((r) => setTimeout(r, 150));
 
-    // Send 5 clean cricket banter messages concurrently so all 5 land well inside the 10s sliding window
+    // Send 5 clean cricket banter messages concurrently so all 5 enter the 10s sliding window,
+    // then fire the 6th message well within the 10s window (independent of external moderation API latency).
     const cleanBanter = [
       'What a massive six!',
       'Kill that chase!',
@@ -301,24 +303,26 @@ describe('API Contract & Integration Tests (Neon Postgres + Local Docker Redis)'
       'Hard hit, pitch is cracking now!',
       'Only 3 balls left in the over!',
     ];
-    const cleanResults = await Promise.all(
-      cleanBanter.map((text) =>
-        request(bundle.app)
-          .post(`/api/matches/${testMatchId}/chat`)
-          .set('Authorization', `Bearer ${token1}`)
-          .send({ text })
-          .then((res) => ({ text, status: res.status }))
-      )
+    const baseApi = `http://127.0.0.1:${port}`;
+    const cleanPromises = cleanBanter.map((text) =>
+      request(baseApi)
+        .post(`/api/matches/${testMatchId}/chat`)
+        .set('Authorization', `Bearer ${token1}`)
+        .send({ text })
+        .then((res) => ({ text, status: res.status }))
     );
+    await new Promise((r) => setTimeout(r, 500));
+    const sixthPromise = request(baseApi)
+      .post(`/api/matches/${testMatchId}/chat`)
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ text: 'Sixth message within 10s should be rate limited' });
+
+    const [cleanResults, sixth] = await Promise.all([Promise.all(cleanPromises), sixthPromise]);
     for (const r of cleanResults) {
       expect(r.status, `Expected clean cricket phrase "${r.text}" to pass (201)`).toBe(201);
     }
 
     // 6th message within 10s returns 429 + Retry-After
-    const sixth = await request(bundle.app)
-      .post(`/api/matches/${testMatchId}/chat`)
-      .set('Authorization', `Bearer ${token1}`)
-      .send({ text: 'Sixth message within 10s should be rate limited' });
     expect(sixth.status).toBe(429);
     expect(sixth.headers['retry-after']).toBeTruthy();
 
@@ -763,6 +767,229 @@ describe('API Contract & Integration Tests (Neon Postgres + Local Docker Redis)'
     } finally {
       warnSpy.mockRestore();
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  });
+
+  it('Lookahead Pre-Predictions (Inn 1 Final Over -> Inn 2 Over 1 & Inn 2 Final Over -> Next Cycle Over 1), WS Scoring Frames & Persistent Leaderboard Across Rollover', async () => {
+    const lookMatchId = `test-look-${testSuffix}`;
+    await db.insert(matches).values({
+      id: lookMatchId,
+      title: 'Lookahead Pre-Prediction Arena',
+      teamA: 'Alpha XI',
+      teamB: 'Beta XI',
+      oversPerInnings: 2,
+      cycle: 1,
+      innings: 1,
+      currentOver: 1,
+      legalBallsInOver: 0,
+      overStarted: false,
+      runs: 0,
+      wickets: 0,
+      target: null,
+      status: 'live',
+      lastSeq: 0,
+    });
+
+    const receivedFrames: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${lookMatchId}&since=0`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    ws.on('message', (raw) => {
+      receivedFrames.push(JSON.parse(raw.toString()) as Record<string, unknown>);
+    });
+
+    try {
+      // 1. Complete Over 1 of Innings 1 (6 dots = 0 runs) -> currentOver = 2, overStarted = false!
+      for (let i = 0; i < 6; i++) {
+        const res = await request(bundle.app)
+          .post(`/api/matches/${lookMatchId}/simulate`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ runs: 0 });
+        expect(res.status).toBe(201);
+        if (i === 5) {
+          expect(res.body.match.currentOver).toBe(2);
+          expect(res.body.match.overStarted).toBe(false);
+          expect(res.body.match.legalBallsInOver).toBe(0);
+        }
+      }
+
+      // Over 2 is still OPEN before its first delivery!
+      const over2Pred = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ cycle: 1, innings: 1, over: 2, bucket: '0-5' });
+      expect(over2Pred.status).toBe(201);
+
+      // Start Over 2 (the final over of this 2-over innings) with Ball 1 -> overStarted = true
+      const ov2b1 = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 1 });
+      expect(ov2b1.status).toBe(201);
+      expect(ov2b1.body.match.overStarted).toBe(true);
+
+      // 2. While Innings 1 Final Over is active, Fan pre-predicts Innings 2 Over 1!
+      const inn2Lookahead = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${fanToken}`)
+        .send({ cycle: 1, innings: 2, over: 1, bucket: '6-10' });
+      expect(inn2Lookahead.status).toBe(201);
+      expect(inn2Lookahead.body.prediction.cycle).toBe(1);
+      expect(inn2Lookahead.body.prediction.innings).toBe(2);
+      expect(inn2Lookahead.body.prediction.over).toBe(1);
+
+      // Finish Innings 1 (5 more balls totaling 11 more runs -> Inn 1 = 12/0, target = 13)
+      for (const r of [2, 2, 2, 2, 3]) {
+        const res = await request(bundle.app)
+          .post(`/api/matches/${lookMatchId}/simulate`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ runs: r });
+        expect(res.status).toBe(201);
+      }
+
+      // Verify Innings 2 Over 1 pre-prediction stays valid & pending during innings_break
+      const fanPredsBreak = await request(bundle.app)
+        .get(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${fanToken}`);
+      expect(fanPredsBreak.status).toBe(200);
+      expect(
+        fanPredsBreak.body.predictions.some(
+          (p: { cycle: number; innings: number; over: number; status: string }) =>
+            p.cycle === 1 && p.innings === 2 && p.over === 1 && p.status === 'pending'
+        )
+      ).toBe(true);
+
+      // Bowl Innings 2 Over 1 Ball 1 (1 run) -> locks Innings 2 Over 1!
+      const inn2b1 = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 1 });
+      expect(inn2b1.status).toBe(201);
+
+      const lockedInn2Ov1 = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ cycle: 1, innings: 2, over: 1, bucket: '6-10' });
+      expect(lockedInn2Ov1.status).toBe(409);
+
+      // Finish Innings 2 Over 1 (5 more balls: 2+1+2+1+1 = 7 -> Over 1 total = 8 runs = '6-10' -> Fan +10 pts!)
+      for (const r of [2, 1, 2, 1, 1]) {
+        const res = await request(bundle.app)
+          .post(`/api/matches/${lookMatchId}/simulate`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ runs: r });
+        expect(res.status).toBe(201);
+      }
+
+      // Wait briefly for WS scoring & leaderboard frames
+      await new Promise((r) => setTimeout(r, 250));
+      const scoredInn2Frame = receivedFrames.find(
+        (f) => f.type === 'predictions_scored' && f.cycle === 1 && f.innings === 2 && f.over === 1
+      );
+      expect(scoredInn2Frame).toBeTruthy();
+      expect(scoredInn2Frame?.actualRuns).toBe(8);
+      expect(scoredInn2Frame?.actualBucket).toBe('6-10');
+
+      // 3. Start Innings 2 Final Over (Over 2) with 1 run -> Fan pre-predicts Next Match Cycle 2 Over 1!
+      const inn2ov2b1 = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 1 });
+      expect(inn2ov2b1.status).toBe(201);
+
+      const nextCycleLookahead = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${fanToken}`)
+        .send({ cycle: 2, innings: 1, over: 1, bucket: '11+' });
+      expect(nextCycleLookahead.status).toBe(201);
+      expect(nextCycleLookahead.body.prediction.cycle).toBe(2);
+      expect(nextCycleLookahead.body.prediction.innings).toBe(1);
+      expect(nextCycleLookahead.body.prediction.over).toBe(1);
+
+      // GET /predictions returns BOTH cycle 1 AND pre-submitted cycle 2 picks
+      const predsBeforeRollover = await request(bundle.app)
+        .get(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${fanToken}`);
+      expect(
+        predsBeforeRollover.body.predictions.some(
+          (p: { cycle: number; innings: number; over: number }) =>
+            p.cycle === 2 && p.innings === 1 && p.over === 1
+        )
+      ).toBe(true);
+
+      // Finish Innings 2 Over 2 (chasing target 13 -> 4 runs wins match, status = 'completed')
+      const winRes = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 4 });
+      expect(winRes.status).toBe(201);
+      expect(winRes.body.match.status).toBe('completed');
+
+      // 4. Roll over to Cycle 2 Ball 1 (4 runs) + run retention sweep -> pre-submitted Cycle 2 Over 1 survives & locks!
+      const c2b1 = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 4 });
+      expect(c2b1.status).toBe(201);
+      expect(c2b1.body.match.cycle).toBe(2);
+
+      await runRetentionSweep(lookMatchId, 2);
+
+      // Leaderboard AFTER rollover MUST still contain Fan's Cycle 1 points (points do NOT vanish!)
+      const lbAfterRollover = await request(bundle.app).get(
+        `/api/matches/${lookMatchId}/leaderboard`
+      );
+      expect(lbAfterRollover.status).toBe(200);
+      expect(lbAfterRollover.body.entries.length).toBeGreaterThan(0);
+      expect(lbAfterRollover.body.entries[0].totalPoints).toBe(10);
+
+      // Trying to submit Cycle 2 Over 1 now fails with 409 (locked on Ball 1)
+      const lockedC2Ov1 = await request(bundle.app)
+        .post(`/api/matches/${lookMatchId}/predictions`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ cycle: 2, innings: 1, over: 1, bucket: '11+' });
+      expect(lockedC2Ov1.status).toBe(409);
+
+      // Finish Cycle 2 Over 1 (5 more balls: 4+4+0+0+0 = 8 -> total 12 runs = '11+' -> Fan earns another +10 = 20 pts!)
+      for (const r of [4, 4, 0, 0, 0]) {
+        const res = await request(bundle.app)
+          .post(`/api/matches/${lookMatchId}/simulate`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ runs: r });
+        expect(res.status).toBe(201);
+      }
+
+      await new Promise((r) => setTimeout(r, 250));
+
+      const scoredC2Frame = receivedFrames.find(
+        (f) => f.type === 'predictions_scored' && f.cycle === 2 && f.innings === 1 && f.over === 1
+      );
+      expect(scoredC2Frame).toBeTruthy();
+      expect(scoredC2Frame?.actualRuns).toBe(12);
+      expect(scoredC2Frame?.actualBucket).toBe('11+');
+
+      const lbWsFrames = receivedFrames.filter((f) => f.type === 'leaderboard_update');
+      expect(lbWsFrames.length).toBeGreaterThan(0);
+      const latestLbWs = lbWsFrames[lbWsFrames.length - 1] as {
+        entries: Array<{ totalPoints: number }>;
+        leaderboard: Array<{ totalPoints: number }>;
+      };
+      expect(latestLbWs.entries[0]?.totalPoints).toBe(20);
+      expect(latestLbWs.leaderboard[0]?.totalPoints).toBe(20);
+
+      const lbFinal = await request(bundle.app).get(`/api/matches/${lookMatchId}/leaderboard`);
+      expect(lbFinal.status).toBe(200);
+      expect(lbFinal.body.entries[0].totalPoints).toBe(20);
+      expect(lbFinal.body.entries[0].correctCount).toBe(2);
+    } finally {
+      ws.close();
+      await db.delete(predictions).where(eq(predictions.matchId, lookMatchId));
+      await db.delete(inningsSummaries).where(eq(inningsSummaries.matchId, lookMatchId));
+      await db.delete(balls).where(eq(balls.matchId, lookMatchId));
+      await db.delete(matches).where(eq(matches.id, lookMatchId));
+      await redis.del(`krikbuzz:balls:${lookMatchId}`, `krikbuzz:meta:${lookMatchId}`);
     }
   });
 });

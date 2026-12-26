@@ -96,6 +96,7 @@ export default function App() {
   const [balls, setBalls] = useState<BallItem[]>([]);
   const [predictions, setPredictions] = useState<PredictionItem[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [cycleLeaderboard, setCycleLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [allTimeLeaderboard, setAllTimeLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
 
@@ -198,7 +199,14 @@ export default function App() {
     }
     try {
       const res = await api.getPredictions(matchId);
-      setPredictions(res.predictions);
+      setPredictions((prev) => {
+        const prevRunsById = new Map(
+          prev.filter((p) => p.actualRuns !== undefined).map((p) => [p.id, p.actualRuns!])
+        );
+        return res.predictions.map((p) =>
+          prevRunsById.has(p.id) ? { ...p, actualRuns: prevRunsById.get(p.id) } : p
+        );
+      });
     } catch {
       // Ignore if unauthenticated or offline
     }
@@ -207,8 +215,10 @@ export default function App() {
   const refreshLeaderboard = useCallback(async (matchId: string) => {
     try {
       const res = await api.getLeaderboard(matchId);
-      setLeaderboard(res.entries);
-      setAllTimeLeaderboard(res.allTimeEntries);
+      const primary = res.leaderboard ?? res.entries;
+      setLeaderboard(primary);
+      setCycleLeaderboard(res.cycleEntries ?? []);
+      setAllTimeLeaderboard(res.allTimeEntries ?? primary);
     } catch {
       // Ignore transient error
     }
@@ -270,38 +280,50 @@ export default function App() {
         ]);
 
         setLoadError(null);
-        setMatches(matchListRes.matches);
-        setActiveMatch(ballsRes.match);
-        setBalls(ballsRes.balls);
-        activeCycleRef.current = ballsRes.cycle;
-        const maxSeq =
-          ballsRes.balls.length > 0
-            ? ballsRes.balls[ballsRes.balls.length - 1]!.seq
-            : ballsRes.lastSeq;
-        const authoritativeSeq = Math.max(maxSeq, liveWsSeqRef.current);
-        lastSeqRef.current = authoritativeSeq;
-
-        setLeaderboard(lbRes.entries);
-        setAllTimeLeaderboard(lbRes.allTimeEntries);
+        const primaryLb = lbRes.leaderboard ?? lbRes.entries;
+        setLeaderboard(primaryLb);
+        setCycleLeaderboard(lbRes.cycleEntries ?? []);
+        setAllTimeLeaderboard(lbRes.allTimeEntries ?? primaryLb);
         setChatMessages(chatRes.messages);
 
-        if (!isReachable) {
+        // Guard against slow HTTP snapshots overwriting newer live WebSocket balls/match state
+        const isStaleSnapshot =
+          liveWsSeqRef.current > 0 && ballsRes.lastSeq < liveWsSeqRef.current;
+
+        if (!isStaleSnapshot) {
+          setMatches(matchListRes.matches);
+          setActiveMatch(ballsRes.match);
+          setBalls(ballsRes.balls);
+          activeCycleRef.current = ballsRes.cycle;
+          const maxSeq =
+            ballsRes.balls.length > 0
+              ? ballsRes.balls[ballsRes.balls.length - 1]!.seq
+              : ballsRes.lastSeq;
+          const authoritativeSeq = Math.max(maxSeq, liveWsSeqRef.current);
+          lastSeqRef.current = authoritativeSeq;
+
+          if (!isReachable) {
+            setIsOffline(true);
+          } else {
+            setIsOffline(false);
+            const saved = saveOfflineSnapshot(matchId, {
+              match: ballsRes.match,
+              matches: matchListRes.matches,
+              balls: ballsRes.balls,
+              leaderboard: primaryLb,
+              allTimeLeaderboard: lbRes.allTimeEntries ?? primaryLb,
+              lastSeq: authoritativeSeq,
+            });
+            setLastSyncedMeta({ ballCode: saved.lastBallCode, at: saved.lastSyncedAt });
+          }
+        } else if (!isReachable) {
           setIsOffline(true);
         } else {
           setIsOffline(false);
-          const saved = saveOfflineSnapshot(matchId, {
-            match: ballsRes.match,
-            matches: matchListRes.matches,
-            balls: ballsRes.balls,
-            leaderboard: lbRes.entries,
-            allTimeLeaderboard: lbRes.allTimeEntries,
-            lastSeq: authoritativeSeq,
-          });
-          setLastSyncedMeta({ ballCode: saved.lastBallCode, at: saved.lastSyncedAt });
+        }
 
-          if (getStoredToken()) {
-            await refreshPredictions(matchId);
-          }
+        if (isReachable && getStoredToken()) {
+          await refreshPredictions(matchId);
         }
         return true;
       } catch (err) {
@@ -419,10 +441,15 @@ export default function App() {
           case 'cycle_reset': {
             activeCycleRef.current = frame.cycle;
             lastSeqRef.current = 0;
+            liveWsSeqRef.current = 0;
             setBalls([]);
-            setPredictions([]);
+            // Preserve pre-submitted predictions for the newly active cycle (never wipe lookahead picks!)
+            setPredictions((prev) => prev.filter((p) => p.cycle >= frame.cycle));
             showToast(frame.message || 'New match in progress', 'amber');
             void refreshLeaderboard(selectedMatchId);
+            if (getStoredToken()) {
+              void refreshPredictions(selectedMatchId);
+            }
             break;
           }
 
@@ -459,8 +486,11 @@ export default function App() {
             if (rolledOver) {
               showToast('Previous match finished · New match started', 'amber');
               setBalls([frame.ball]);
-              setPredictions([]);
-              void refreshLeaderboard(selectedMatchId);
+              // Keep pre-submitted predictions for the new cycle seamlessly — zero reload flicker!
+              setPredictions((prev) => prev.filter((p) => p.cycle >= frame.ball.cycle));
+              if (getStoredToken()) {
+                void refreshPredictions(selectedMatchId);
+              }
             } else {
               setBalls((prev) => {
                 if (prev.some((b) => b.seq === frame.ball.seq)) return prev;
@@ -487,11 +517,32 @@ export default function App() {
             break;
           }
 
+          case 'predictions_scored': {
+            const byId = new Map(frame.results.map((r) => [r.predictionId, r]));
+            setPredictions((prev) =>
+              prev.map((p) => {
+                const scored = byId.get(p.id);
+                if (scored) {
+                  return {
+                    ...p,
+                    status: 'scored',
+                    pointsAwarded: scored.pointsAwarded,
+                    scoredAt: new Date().toISOString(),
+                    actualRuns: frame.actualRuns,
+                  };
+                }
+                return p;
+              })
+            );
+            break;
+          }
+
           case 'leaderboard_update': {
-            setLeaderboard(frame.entries);
-            void refreshLeaderboard(selectedMatchId);
-            if (getStoredToken()) {
-              void refreshPredictions(selectedMatchId);
+            const primary = frame.leaderboard ?? frame.entries;
+            setLeaderboard(primary);
+            setAllTimeLeaderboard(primary);
+            if (frame.cycleEntries) {
+              setCycleLeaderboard(frame.cycleEntries);
             }
             break;
           }
@@ -782,11 +833,19 @@ export default function App() {
               user={user}
               predictions={predictions}
               isOffline={isOffline}
-              onPredictionCreated={(pred) => setPredictions((prev) => [...prev, pred])}
+              onPredictionCreated={(pred) =>
+                setPredictions((prev) => {
+                  const filtered = prev.filter((p) => p.id !== pred.id);
+                  return [...filtered, pred].sort(
+                    (a, b) => a.cycle - b.cycle || a.innings - b.innings || a.over - b.over
+                  );
+                })
+              }
               onOpenAuth={() => setAuthModalOpen(true)}
             />
             <Leaderboard
               entries={leaderboard}
+              cycleEntries={cycleLeaderboard}
               allTimeEntries={allTimeLeaderboard}
               currentUserId={user?.id}
               loading={loading}

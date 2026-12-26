@@ -248,8 +248,8 @@ export function applyDelivery(
   // Advance over cursor if 6 legal balls completed
   const nextCurrentOver = overCompleted ? ballOver + 1 : ballOver;
   const nextLegalBallsInOver = overCompleted ? 0 : newLegalBallNumber;
-  // Lock over on ANY delivery (legal OR extra); unlock only when advancing to a fresh over
-  const nextOverStarted = overCompleted ? false : true;
+  // Lock over on ANY delivery (legal OR extra); unlock immediately when advancing to a fresh over or ending an innings
+  const nextOverStarted = overCompleted || inningsEnded ? false : true;
 
   const oversDisplay = overCompleted
     ? `${ballOver}.0`

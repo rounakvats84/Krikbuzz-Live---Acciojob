@@ -18,6 +18,7 @@ import {
   type BallRow,
   type InningsHighlight,
   type MatchRow,
+  type PredictionBucket,
 } from '../db/schema.js';
 import { formatOversDisplay } from '../engine/cricketRules.js';
 
@@ -88,11 +89,35 @@ export interface SerializedChatMessage {
   createdAt: string;
 }
 
+export interface ScoredPredictionEventItem {
+  userId: string;
+  predictionId: string;
+  bucket: PredictionBucket;
+  pointsAwarded: number;
+}
+
 export type WsFrame =
   | { type: 'ball'; matchId: string; ball: SerializedBall; match: SerializedMatch }
   | { type: 'commentary_update'; matchId: string; seq: number; commentary: string }
   | { type: 'chat'; matchId: string; message: SerializedChatMessage }
-  | { type: 'leaderboard_update'; matchId: string; cycle: number; entries: LeaderboardEntry[] }
+  | {
+      type: 'leaderboard_update';
+      matchId: string;
+      cycle: number;
+      entries: LeaderboardEntry[];
+      leaderboard: LeaderboardEntry[];
+      cycleEntries: LeaderboardEntry[];
+    }
+  | {
+      type: 'predictions_scored';
+      matchId: string;
+      cycle: number;
+      innings: number;
+      over: number;
+      actualRuns: number;
+      actualBucket: PredictionBucket;
+      results: ScoredPredictionEventItem[];
+    }
   | { type: 'match_state'; matchId: string; match: SerializedMatch }
   | { type: 'cycle_reset'; matchId: string; cycle: number; message: string }
   | {

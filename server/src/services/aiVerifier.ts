@@ -650,8 +650,28 @@ export function verifyAskDraft(
 }
 
 /**
+ * Cleans up Nemotron/reasoning model formatting artifacts (e.g. two candidate 1-liners
+ * concatenated without a space like "Sentence A.Sentence A" or surrounding quotes).
+ */
+export function sanitizeBallCommentary(raw: string): string {
+  let text = raw.trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  // Take only the first line if the model emitted multiple lines
+  if (text.includes('\n')) {
+    text = text.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
+  }
+  // If two sentences were concatenated directly with no space (e.g. "...lost.V. Kohli..."), keep only the first sentence
+  const gluedSplit = text.split(/(?<=[.!?])(?=[A-Z])/);
+  if (gluedSplit.length > 1 && gluedSplit[0]!.trim().length >= 16) {
+    text = gluedSplit[0]!.trim();
+  }
+  return text;
+}
+
+/**
  * Deterministic single-ball commentary guardrail:
- * Rejects invented milestones (50, 100, hat-trick) or ungrounded numbers not in the single-ball payload.
+ * Rejects invented milestones (50, 100, hat-trick), false "duck"/"for 0" claims (single-ball payload
+ * doesn't know batter's innings total), glued duplicate sentences, hallucinated international teams,
+ * or any ungrounded numbers not present in the single-ball payload.
  */
 export function verifyBallCommentaryGrounded(
   commentary: string,
@@ -666,16 +686,46 @@ export function verifyBallCommentaryGrounded(
     | 'totalRuns'
     | 'isWicket'
     | 'scoreAfter'
-  >
+  > & { batter?: string; bowler?: string }
 ): boolean {
   const cleaned = commentary.trim();
-  if (!cleaned || cleaned.length > 240 || cleaned.includes('\n')) {
+  if (!cleaned || cleaned.length > 220 || cleaned.includes('\n')) {
     return false;
   }
 
-  // Never allow fabricated career/innings milestones from a single-ball payload
-  if (/\b(fifty|half[- ]?century|century|hundred|hat[- ]?trick|double\s+hundred)\b/i.test(cleaned)) {
+  // Reject glued/concatenated multi-variant outputs (e.g., "Sentence 1.Sentence 2")
+  if (/[.!?][A-Z]/.test(cleaned)) {
     return false;
+  }
+
+  // Never allow fabricated career/innings milestones OR false "duck"/"for 0" claims from a single-ball payload
+  if (
+    /\b(fifty|half[- ]?century|century|hundred|hat[- ]?trick|double\s+hundred|duck|golden\s+duck|for\s+0|for\s+zero|for\s+nought)\b/i.test(
+      cleaned
+    )
+  ) {
+    return false;
+  }
+
+  // Reject hallucinated international country names unrelated to the match's franchises/players
+  const teamRefText = `${ball.batter ?? ''} ${ball.bowler ?? ''}`.toLowerCase();
+  const foreignCountries = [
+    'south africa',
+    'england',
+    'pakistan',
+    'new zealand',
+    'sri lanka',
+    'west indies',
+    'bangladesh',
+    'afghanistan',
+    'zimbabwe',
+    'ireland',
+  ];
+  const lowerCleaned = cleaned.toLowerCase();
+  for (const country of foreignCountries) {
+    if (lowerCleaned.includes(country) && !teamRefText.includes(country)) {
+      return false;
+    }
   }
 
   const allowed = new Set<string>();
@@ -981,6 +1031,19 @@ export function verifyInningsSummaryDraft(
       seq,
       ballLabel: ballFact.label,
     });
+  }
+
+  // Guard against false "duck" / "for 0" claims when no dismissed batter actually finished on 0 runs
+  const mentionsDuck = textToCheckForNumbers.some((chunk) =>
+    /\b(duck|golden\s+duck|for\s+0\b|for\s+zero\b|for\s+nought\b)/i.test(chunk)
+  );
+  if (mentionsDuck) {
+    const hasActualDuck = inn.batting.some((b) => b.out && b.runs === 0);
+    if (!hasActualDuck) {
+      errors.push(
+        'Summary/highlights falsely claimed a batter was out for a duck/0 when no dismissed batter finished on 0 runs'
+      );
+    }
   }
 
   // Reconcile every standalone number across summary + all 3 highlights

@@ -8,6 +8,8 @@ export interface LeaderboardResponse {
   matchId: string;
   cycle: number;
   entries: LeaderboardEntry[];
+  leaderboard: LeaderboardEntry[];
+  cycleEntries: LeaderboardEntry[];
   allTimeEntries: LeaderboardEntry[];
 }
 
@@ -63,15 +65,19 @@ export async function getMatchLeaderboard(matchId: string): Promise<LeaderboardR
     throw new HttpError(404, `Match '${matchId}' not found`);
   }
 
-  const [entries, allTimeEntries] = await Promise.all([
-    queryLeaderboardRows(matchId, match.cycle),
+  // Aggregate across retained cycles of the match as the primary leaderboard (`entries` & `leaderboard`)
+  // so points earned on Innings 2 Over 5 NEVER vanish 3 seconds later when `demo` rolls over to cycle + 1.
+  const [matchEntries, cycleEntries] = await Promise.all([
     queryLeaderboardRows(matchId),
+    queryLeaderboardRows(matchId, match.cycle),
   ]);
 
   return {
     matchId: match.id,
     cycle: match.cycle,
-    entries,
-    allTimeEntries,
+    entries: matchEntries,
+    leaderboard: matchEntries,
+    cycleEntries,
+    allTimeEntries: matchEntries,
   };
 }

@@ -173,7 +173,7 @@ export const api = {
 
   submitPrediction(
     matchId: string,
-    payload: { over: number; bucket: PredictionBucket; innings?: number }
+    payload: { over: number; bucket: PredictionBucket; innings?: number; cycle?: number }
   ) {
     return requestJson<{ prediction: PredictionItem }>(
       `/api/matches/${encodeURIComponent(matchId)}/predictions`,
@@ -186,6 +186,8 @@ export const api = {
       matchId: string;
       cycle: number;
       entries: LeaderboardEntry[];
+      leaderboard?: LeaderboardEntry[];
+      cycleEntries?: LeaderboardEntry[];
       allTimeEntries: LeaderboardEntry[];
     }>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
   },

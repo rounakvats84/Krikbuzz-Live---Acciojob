@@ -39,6 +39,9 @@ export interface LlmCallResult {
 export function detectProviderName(baseUrl: string): string {
   const lower = baseUrl.toLowerCase();
   if (lower.includes('api.groq.com')) return 'groq';
+  if (lower.includes('integrate.api.nvidia.com') || lower.includes('api.nvidia.com')) {
+    return 'nvidia';
+  }
   if (lower.includes('generativelanguage.googleapis.com')) return 'gemini';
   if (lower.includes('openrouter.ai')) return 'openrouter';
   if (lower.includes('api.openai.com')) return 'openai';
@@ -112,14 +115,15 @@ export function buildProviderRequestBody(
 ): Record<string, unknown> {
   const provider = detectProviderName(endpoint.baseUrl);
   const isGroq = provider === 'groq';
+  const isNvidia = provider === 'nvidia';
   const isGemini = provider === 'gemini';
   const isGptOss = /gpt-oss/i.test(endpoint.model);
   const isQwen = isQwenReasoningModel(endpoint.model);
   const usesJson = Boolean(options.jsonMode || options.jsonSchema);
 
-  // Qwen3.8 in JSON mode needs >= 1024 max_completion_tokens for reasoning + structured JSON;
-  // Groq gpt-oss-* models need >= 512 so message.content is never empty.
-  const minBudget = isQwen && usesJson ? 1024 : 512;
+  // Qwen3.8 in JSON mode and NVIDIA NIM reasoning models (Nemotron 3.5) need >= 1024 tokens
+  // so reasoning_content never starves message.content; Groq gpt-oss-* needs >= 512.
+  const minBudget = isNvidia || (isQwen && usesJson) ? 1024 : 512;
   const safeTokenBudget = Math.max(minBudget, options.maxTokens ?? minBudget);
 
   const body: Record<string, unknown> = {
@@ -128,7 +132,16 @@ export function buildProviderRequestBody(
     temperature: options.temperature ?? 0.2,
   };
 
-  if (isGroq || isGptOss || isQwen) {
+  if (isNvidia) {
+    body.stream = false;
+    body.max_tokens = safeTokenBudget;
+    // Cap NVIDIA Nemotron reasoning tokens so fast commentary/moderation complete in ~2–3s
+    // with non-empty message.content and full JSON-mode compatibility.
+    body.reasoning_budget =
+      options.purpose === 'commentary' || options.purpose === 'moderation' ? 128 : 256;
+    delete body.reasoning_effort;
+    delete body.reasoning_format;
+  } else if (isGroq || isGptOss || isQwen) {
     body.max_completion_tokens = safeTokenBudget;
     if (isGroq) {
       body.reasoning_effort = options.reasoningEffort ?? 'low';

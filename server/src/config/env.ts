@@ -59,7 +59,7 @@ const envSchema = z.object({
   LLM_FAST_FALLBACK_BASE_URL: z.string().default(''),
   LLM_FAST_FALLBACK_API_KEY: z.string().default(''),
   LLM_FAST_FALLBACK_MODEL: z.string().default(''),
-  COMMENTARY_COOLDOWN_MS: z.coerce.number().int().min(0).max(300000).default(20000),
+  COMMENTARY_COOLDOWN_MS: z.coerce.number().int().min(0).max(300000).default(8000),
 
   MODERATION_PROVIDER: z.enum(['openai', 'llm-fast', 'local-only']).default('local-only'),
   OPENAI_MODERATION_API_KEY: z.string().default(''),

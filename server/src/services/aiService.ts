@@ -22,6 +22,7 @@ import {
   buildDeterministicInningsHighlights,
   buildDeterministicInningsSummary,
   buildFactSheetFromRows,
+  sanitizeBallCommentary,
   verifyAskDraft,
   verifyBallCommentaryGrounded,
   verifyInningsSummaryDraft,
@@ -732,7 +733,7 @@ export async function generateBallCommentaryAsync(params: {
           {
             role: 'system',
             content:
-              'Write ONE crisp, exciting 1-line live cricket commentary sentence (max 180 chars) strictly describing this single delivery. Do NOT invent milestones (no 50, 100, hat-trick) or ANY numbers not explicitly present in the JSON.',
+              'Write EXACTLY ONE crisp, exciting 1-line live cricket commentary sentence (max 160 chars) describing ONLY this single delivery. NEVER repeat the sentence or output two variants. NEVER say "for a duck", "for 0", or "for zero" (you only see this single delivery, NOT the batter\'s innings total). NEVER mention any player, team, or country name not in the JSON, and NEVER invent milestones or numbers not in the JSON.',
           },
           {
             role: 'user',
@@ -753,15 +754,18 @@ export async function generateBallCommentaryAsync(params: {
         ],
         {
           temperature: 0.35,
-          maxTokens: 512,
+          maxTokens: 1024,
           timeoutMs: 12_000,
           purpose: 'commentary',
           ...llmOptions,
         }
       );
 
-      if (llmRes && verifyBallCommentaryGrounded(llmRes.content, ball)) {
-        commentary = llmRes.content.trim();
+      if (llmRes) {
+        const sanitized = sanitizeBallCommentary(llmRes.content);
+        if (verifyBallCommentaryGrounded(sanitized, ball)) {
+          commentary = sanitized;
+        }
       }
     }
   } catch (err) {
@@ -925,7 +929,7 @@ export async function generateInningsSummaryAsync(params: {
           'Strict Rules:',
           `1. Write the exact innings score using compact cricket notation "${inn.runs}/${inn.wickets}" in "summary" and respect matchResult verbatim (never say Innings 1 fell short of a target; never say a chasing winner won by runs instead of wickets).`,
           '2. Every highlight MUST cite an integer "seq" that exists in inningsValidSeqs (prefer picking seqs from keyDeliveries or candidateHighlights). NEVER mention internal seq numbers inside prose ("summary", "title", or "detail") — put seq ONLY in the JSON "seq" field.',
-          '3. EVERY number in summary, title, and detail MUST come verbatim from the provided JSON stats — zero invented numbers. Use natural singular/plural grammar (e.g. "1 four", "1 six", "2 fours", "2 sixes").',
+          '3. EVERY number in summary, title, and detail MUST come verbatim from the provided JSON stats — zero invented numbers. NEVER say a batter was out "for a duck" or "for 0" unless that batter\'s total innings runs === 0 in the batting stats (0 runs on the wicket ball does NOT mean a duck!). Use natural singular/plural grammar (e.g. "1 four", "1 six", "2 fours", "2 sixes").',
           '4. Return STRICT JSON ONLY matching {"summary": string, "highlights": [{"title": string, "detail": string, "seq": integer}]}.',
         ].join('\n');
 

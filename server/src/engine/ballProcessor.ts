@@ -8,7 +8,7 @@ import {
   generateInningsSummaryAsync,
 } from '../services/aiService.js';
 import { getMatchLeaderboard } from '../services/leaderboardService.js';
-import { settleOverPredictionsInTx } from '../services/predictionService.js';
+import { settleOverPredictionsInTx, type SettlementResult } from '../services/predictionService.js';
 import { dispatchWicketPushAsync } from '../services/pushService.js';
 import {
   serializeBall,
@@ -30,13 +30,14 @@ export interface ProcessDeliveryResult {
 }
 
 /**
- * Automatic Retention Sweep (PRD Section 4):
- * Whenever `demo` transitions from cycle = C to cycle = C + 1, asynchronously prune
- * balls, chat_messages, and predictions where cycle < C - 2.
+ * Automatic Retention Sweep (PRD Section 4 & Task 1):
+ * Whenever `demo` transitions to `newCycle`, asynchronously prune balls, chat_messages,
+ * and predictions where `cycle < newCycle - 2` (retains recent cycles AND NEVER deletes
+ * pre-submitted predictions for `newCycle` or `newCycle + 1`).
  * NEVER resets matches.last_seq!
  */
 export async function runRetentionSweep(matchId: string, newCycle: number): Promise<void> {
-  const cutoffCycle = newCycle - 3; // keeps newCycle, newCycle-1, newCycle-2, newCycle-3? Wait: "cycle is less than C - 2" where C = newCycle - 1 -> cycle < (newCycle - 1) - 2 = newCycle - 3
+  const cutoffCycle = newCycle - 2;
   if (cutoffCycle <= 1) return;
 
   try {
@@ -232,15 +233,14 @@ export async function processDelivery(params: {
       }
 
       // Settle predictions immediately on (a) 6th legal ball completing over OR (b) innings ending mid-over
-      let settledPredictionsCount = 0;
+      let settlement: SettlementResult | null = null;
       if (transition.shouldSettleOver) {
-        const settlement = await settleOverPredictionsInTx(tx, {
+        settlement = await settleOverPredictionsInTx(tx, {
           matchId,
           cycle: transition.ballCycle,
           innings: transition.settledInnings,
           over: transition.settledOver,
         });
-        settledPredictionsCount = settlement.settledCount;
       }
 
       return {
@@ -248,7 +248,10 @@ export async function processDelivery(params: {
         match: serializeMatch(updatedMatch),
         overCompleted: transition.overCompleted,
         inningsEnded: transition.inningsEnded,
-        settledPredictionsCount,
+        settledPredictionsCount: settlement?.settledCount ?? 0,
+        settlement,
+        settledInnings: transition.settledInnings,
+        settledOver: transition.settledOver,
         cycleTransitioned: transition.cycleTransitioned,
         endedInnings: transition.inningsEnded ? transition.ballInnings : null,
       };
@@ -268,7 +271,7 @@ export async function processDelivery(params: {
     { maxItems: 300, cycleStartedFresh: startedFreshCycle }
   );
 
-  // Broadcast live ball immediately over Redis Pub/Sub -> WS (never blocked by AI!)
+  // Broadcast live ball immediately over Redis Pub/Sub -> WS (strictly AFTER Postgres transaction committed!)
   await wsHub.publish({
     type: 'ball',
     matchId,
@@ -276,7 +279,21 @@ export async function processDelivery(params: {
     match: txResult.match,
   });
 
-  // Broadcast leaderboard update whenever an over completes or predictions were settled
+  // Broadcast explicit live `predictions_scored` frame post-commit so clients flip Pending -> Scored instantaneously
+  if (txResult.settlement && txResult.settlement.results.length > 0) {
+    await wsHub.publish({
+      type: 'predictions_scored',
+      matchId,
+      cycle: txResult.ball.cycle,
+      innings: txResult.settledInnings,
+      over: txResult.settledOver,
+      actualRuns: txResult.settlement.actualRuns,
+      actualBucket: txResult.settlement.actualBucket,
+      results: txResult.settlement.results,
+    });
+  }
+
+  // Broadcast refreshed post-commit leaderboard whenever predictions were settled or an over/innings completed
   if (txResult.settledPredictionsCount > 0 || txResult.overCompleted || txResult.inningsEnded) {
     try {
       const lb = await getMatchLeaderboard(matchId);
@@ -285,6 +302,8 @@ export async function processDelivery(params: {
         matchId,
         cycle: lb.cycle,
         entries: lb.entries,
+        leaderboard: lb.leaderboard,
+        cycleEntries: lb.cycleEntries,
       });
     } catch (err) {
       console.error('[engine] Failed to broadcast leaderboard update:', (err as Error).message);

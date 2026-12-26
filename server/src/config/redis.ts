@@ -245,6 +245,25 @@ export async function updateCachedBallCommentary(
   }
 }
 
+const UPDATE_META_SUMMARY_LUA = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, parsed = pcall(cjson.decode, raw)
+if not ok or not parsed or not parsed.match then return 0 end
+if tostring(parsed.match.cycle) ~= tostring(ARGV[1]) then return 0 end
+local okH, highlights = pcall(cjson.decode, ARGV[4])
+if not okH then highlights = nil end
+if tonumber(ARGV[2]) == 1 then
+  parsed.match.innings1Summary = ARGV[3]
+  parsed.match.innings1Highlights = highlights
+else
+  parsed.match.innings2Summary = ARGV[3]
+  parsed.match.innings2Highlights = highlights
+end
+redis.call('SET', KEYS[1], cjson.encode(parsed), 'EX', 3600)
+return 1
+`;
+
 export async function updateCachedMatchInningsSummary(
   matchId: string,
   cycle: number,
@@ -254,21 +273,15 @@ export async function updateCachedMatchInningsSummary(
 ): Promise<void> {
   try {
     const metaKey = getMatchMetaKey(matchId);
-    const raw = await redis.get(metaKey);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as {
-      match?: Record<string, unknown>;
-      cacheComplete?: boolean;
-    };
-    if (!parsed.match || parsed.match.cycle !== cycle) return;
-    if (innings === 1) {
-      parsed.match.innings1Summary = summary;
-      parsed.match.innings1Highlights = highlights;
-    } else {
-      parsed.match.innings2Summary = summary;
-      parsed.match.innings2Highlights = highlights;
-    }
-    await redis.set(metaKey, JSON.stringify(parsed), 'EX', 3600);
+    await redis.eval(
+      UPDATE_META_SUMMARY_LUA,
+      1,
+      metaKey,
+      String(cycle),
+      String(innings),
+      summary,
+      JSON.stringify(highlights)
+    );
   } catch {
     // Non-fatal cache update
   }

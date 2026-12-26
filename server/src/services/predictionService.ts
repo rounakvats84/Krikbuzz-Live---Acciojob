@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../config/db.js';
 import { withMatchLock } from '../config/redis.js';
@@ -9,13 +9,15 @@ import {
   type PredictionBucket,
   type PredictionRow,
 } from '../db/schema.js';
+import { isPredictionTargetOpen } from '../engine/predictionWindow.js';
 import { HttpError } from '../middleware/errors.js';
-import { scorePrediction } from './predictionScoring.js';
+import { getBucketForRuns, scorePrediction } from './predictionScoring.js';
 
 const submitPredictionSchema = z.object({
   over: z.coerce.number().int().min(1, 'Over must be >= 1'),
   bucket: z.enum(['0-5', '6-10', '11+']),
   innings: z.coerce.number().int().min(1).max(2).optional(),
+  cycle: z.coerce.number().int().min(1).optional(),
 });
 
 function isPgUniqueViolation(err: unknown): boolean {
@@ -37,7 +39,12 @@ export async function submitPrediction(
     );
   }
 
-  const { over, bucket, innings: requestedInnings } = parsed.data;
+  const {
+    over,
+    bucket,
+    innings: requestedInnings,
+    cycle: requestedCycle,
+  } = parsed.data;
 
   return withMatchLock(matchId, async () => {
     const [match] = await db
@@ -50,46 +57,63 @@ export async function submitPrediction(
       throw new HttpError(404, `Match '${matchId}' not found`);
     }
 
-    if (over > match.oversPerInnings) {
+    // Resolve defaults while preserving full backward compatibility when only { over, bucket } is sent
+    let targetCycle = requestedCycle ?? match.cycle;
+    let targetInnings = requestedInnings ?? match.innings;
+
+    if (requestedCycle === undefined && requestedInnings === undefined) {
+      if (match.status === 'innings_break') {
+        targetCycle = match.cycle;
+        targetInnings = 2;
+      } else if (match.status === 'completed') {
+        targetCycle = match.cycle + 1;
+        targetInnings = 1;
+      }
+    } else if (requestedCycle === undefined && requestedInnings !== undefined) {
+      if (match.status === 'completed' && requestedInnings === 1 && over === 1) {
+        targetCycle = match.cycle + 1;
+      }
+    } else if (requestedCycle !== undefined && requestedInnings === undefined) {
+      if (requestedCycle === match.cycle + 1) {
+        targetInnings = 1;
+      } else if (match.status === 'innings_break') {
+        targetInnings = 2;
+      }
+    }
+
+    const check = isPredictionTargetOpen(match, {
+      cycle: targetCycle,
+      innings: targetInnings,
+      over,
+    });
+
+    if (!check.open) {
       throw new HttpError(
-        400,
-        `Over ${over} exceeds match limit of ${match.oversPerInnings} overs`
+        check.statusCode ?? 409,
+        check.reason ?? `Over ${over} is locked for predictions`
       );
     }
 
-    if (match.status === 'completed') {
+    // Defensive DB check scoped strictly to exact (matchId, targetCycle, targetInnings, over):
+    // guarantees zero race or premature lock even across rapid transitions.
+    const existingBall = await db
+      .select({ seq: balls.seq })
+      .from(balls)
+      .where(
+        and(
+          eq(balls.matchId, matchId),
+          eq(balls.cycle, targetCycle),
+          eq(balls.innings, targetInnings),
+          eq(balls.over, over)
+        )
+      )
+      .limit(1);
+
+    if (existingBall.length > 0) {
       throw new HttpError(
         409,
-        'Match has completed; predictions open again once the next match starts'
+        `Over ${over} (Cycle #${targetCycle}, Inn ${targetInnings}) has already started and is locked`
       );
-    }
-
-    // During innings_break, default to Innings 2 if innings wasn't explicitly specified
-    const targetInnings =
-      requestedInnings ?? (match.status === 'innings_break' ? 2 : match.innings);
-
-    if (match.status === 'innings_break') {
-      if (targetInnings === 1) {
-        throw new HttpError(409, 'Innings 1 has already ended');
-      }
-      // Innings 2 hasn't started yet, so any over 1..oversPerInnings in Innings 2 is open
-    } else {
-      // status === 'live'
-      if (targetInnings < match.innings) {
-        throw new HttpError(409, `Innings ${targetInnings} has already ended`);
-      }
-
-      if (targetInnings === match.innings) {
-        if (over < match.currentOver) {
-          throw new HttpError(409, `Over ${over} has already completed`);
-        }
-        if (over === match.currentOver && match.overStarted) {
-          throw new HttpError(
-            409,
-            `Over ${over} has already started and is locked for predictions`
-          );
-        }
-      }
     }
 
     try {
@@ -97,7 +121,7 @@ export async function submitPrediction(
         .insert(predictions)
         .values({
           matchId,
-          cycle: match.cycle,
+          cycle: targetCycle,
           userId,
           innings: targetInnings,
           over,
@@ -116,7 +140,7 @@ export async function submitPrediction(
       if (isPgUniqueViolation(err)) {
         throw new HttpError(
           409,
-          `You already submitted a prediction for Innings ${targetInnings}, Over ${over}`
+          `You already submitted a prediction for Cycle #${targetCycle}, Innings ${targetInnings}, Over ${over}`
         );
       }
       throw err;
@@ -138,17 +162,18 @@ export async function getUserMatchPredictions(
     throw new HttpError(404, `Match '${matchId}' not found`);
   }
 
+  // Return both current cycle AND pre-submitted next-cycle (cycle + 1) lookahead predictions
   const rows = await db
     .select()
     .from(predictions)
     .where(
       and(
         eq(predictions.matchId, matchId),
-        eq(predictions.cycle, match.cycle),
+        inArray(predictions.cycle, [match.cycle, match.cycle + 1]),
         eq(predictions.userId, userId)
       )
     )
-    .orderBy(asc(predictions.innings), asc(predictions.over));
+    .orderBy(asc(predictions.cycle), asc(predictions.innings), asc(predictions.over));
 
   return {
     matchId: match.id,
@@ -157,9 +182,18 @@ export async function getUserMatchPredictions(
   };
 }
 
+export interface ScoredPredictionResultItem {
+  userId: string;
+  predictionId: string;
+  bucket: PredictionBucket;
+  pointsAwarded: number;
+}
+
 export interface SettlementResult {
   settledCount: number;
   actualRuns: number;
+  actualBucket: PredictionBucket;
+  results: ScoredPredictionResultItem[];
 }
 
 type DbOrTx = Pick<typeof db, 'select' | 'update'>;
@@ -193,6 +227,7 @@ export async function settleOverPredictionsInTx(
     );
 
   const actualRuns = Number(sumRow?.totalRuns ?? 0);
+  const actualBucket = getBucketForRuns(actualRuns);
 
   const pendingRows = await tx
     .select()
@@ -208,11 +243,12 @@ export async function settleOverPredictionsInTx(
     );
 
   if (pendingRows.length === 0) {
-    return { settledCount: 0, actualRuns };
+    return { settledCount: 0, actualRuns, actualBucket, results: [] };
   }
 
   const now = new Date();
   let settledCount = 0;
+  const results: ScoredPredictionResultItem[] = [];
 
   for (const pred of pendingRows) {
     const pts = scorePrediction(pred.bucket, actualRuns);
@@ -228,10 +264,16 @@ export async function settleOverPredictionsInTx(
 
     if (updated.length > 0) {
       settledCount += 1;
+      results.push({
+        userId: pred.userId,
+        predictionId: pred.id,
+        bucket: pred.bucket,
+        pointsAwarded: pts,
+      });
     }
   }
 
-  return { settledCount, actualRuns };
+  return { settledCount, actualRuns, actualBucket, results };
 }
 
 export async function settleOverPredictions(params: {
