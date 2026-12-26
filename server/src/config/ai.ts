@@ -11,12 +11,20 @@ export interface LlmEndpointConfig {
   model: string;
 }
 
+export interface JsonSchemaSpec {
+  name: string;
+  schema: Record<string, unknown>;
+  strict?: boolean;
+}
+
 export interface LlmCallOptions {
   temperature?: number;
   maxTokens?: number;
   jsonMode?: boolean;
+  jsonSchema?: JsonSchemaSpec;
   timeoutMs?: number;
   reasoningEffort?: 'low' | 'medium' | 'high';
+  purpose?: 'commentary' | 'moderation' | 'general';
   overridePrimary?: LlmEndpointConfig;
   overrideFallback?: LlmEndpointConfig;
 }
@@ -39,6 +47,14 @@ export function detectProviderName(baseUrl: string): string {
   } catch {
     return 'custom';
   }
+}
+
+export function isSafeguardModel(model: string): boolean {
+  return /safeguard/i.test(model);
+}
+
+export function isQwenReasoningModel(model: string): boolean {
+  return /qwen/i.test(model);
 }
 
 function getSmartEndpoints(options?: LlmCallOptions): {
@@ -98,8 +114,13 @@ export function buildProviderRequestBody(
   const isGroq = provider === 'groq';
   const isGemini = provider === 'gemini';
   const isGptOss = /gpt-oss/i.test(endpoint.model);
+  const isQwen = isQwenReasoningModel(endpoint.model);
+  const usesJson = Boolean(options.jsonMode || options.jsonSchema);
 
-  const safeTokenBudget = Math.max(512, options.maxTokens ?? 512);
+  // Qwen3.8 in JSON mode needs >= 1024 max_completion_tokens for reasoning + structured JSON;
+  // Groq gpt-oss-* models need >= 512 so message.content is never empty.
+  const minBudget = isQwen && usesJson ? 1024 : 512;
+  const safeTokenBudget = Math.max(minBudget, options.maxTokens ?? minBudget);
 
   const body: Record<string, unknown> = {
     model: endpoint.model,
@@ -107,18 +128,28 @@ export function buildProviderRequestBody(
     temperature: options.temperature ?? 0.2,
   };
 
-  if (isGroq || isGptOss) {
-    // Groq openai/gpt-oss-* models emit internal reasoning tokens before message.content:
-    // enforce >= 512 max_completion_tokens and reasoning_effort: "low" so content is never empty.
+  if (isGroq || isGptOss || isQwen) {
     body.max_completion_tokens = safeTokenBudget;
     if (isGroq) {
       body.reasoning_effort = options.reasoningEffort ?? 'low';
+      // NEVER send reasoning_format: "raw" in JSON mode on qwen/qwen3.8-27b (Groq returns HTTP 400).
+      // Omitting reasoning_format (or using "hidden") works cleanly with JSON/schema mode.
+      delete body.reasoning_format;
     }
   } else {
     body.max_tokens = safeTokenBudget;
   }
 
-  if (options.jsonMode) {
+  if (options.jsonSchema) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: {
+        name: options.jsonSchema.name,
+        strict: options.jsonSchema.strict ?? true,
+        schema: options.jsonSchema.schema,
+      },
+    };
+  } else if (options.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
 
@@ -127,6 +158,7 @@ export function buildProviderRequestBody(
     delete body.frequency_penalty;
     delete body.presence_penalty;
     delete body.reasoning_effort;
+    delete body.reasoning_format;
   }
 
   return body;
@@ -156,7 +188,7 @@ async function callOpenAiCompatible(
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
     const error = new Error(
-      `LLM HTTP ${res.status} (${provider}/${endpoint.model}): ${errBody.slice(0, 220)}`
+      `LLM HTTP ${res.status} (${provider}/${endpoint.model}): ${errBody.slice(0, 240)}`
     ) as Error & {
       status?: number;
       retryable?: boolean;
@@ -191,8 +223,17 @@ async function callWithFailover(
   const primaryReady = Boolean(
     primary.baseUrl && primary.model && isConfiguredApiKey(primary.apiKey)
   );
+  // Protect safety-classification safeguard models (3 RPM / 2K TPM cap) from being burned
+  // on async ball commentary; allow safeguard models cleanly for moderation/general probes.
+  const skipSafeguardForCommentary =
+    options.purpose === 'commentary' && fallback && isSafeguardModel(fallback.model);
+
   const fallbackReady = Boolean(
-    fallback && fallback.baseUrl && fallback.model && isConfiguredApiKey(fallback.apiKey)
+    !skipSafeguardForCommentary &&
+      fallback &&
+      fallback.baseUrl &&
+      fallback.model &&
+      isConfiguredApiKey(fallback.apiKey)
   );
 
   if (!primaryReady && !fallbackReady) {

@@ -24,6 +24,8 @@ coverage/
 
 # Strictly local audit reports (NEVER commit)
 LOCAL_AUDIT_REPORT.md
+LOCAL_AUDIT_REPORT_P2A.md
+LOCAL_AUDIT_REPORT_P2A_FIX.md
 
 # Logs & OS files
 *.log

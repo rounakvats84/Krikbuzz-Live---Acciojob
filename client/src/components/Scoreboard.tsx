@@ -7,6 +7,7 @@ interface ScoreboardProps {
   latestBall: BallItem | null;
   connectionStatus: ConnectionStatus;
   loading: boolean;
+  onCitationClick?: (seq: number) => void;
 }
 
 function getOutcomeBadge(ball: BallItem | null): {
@@ -75,6 +76,7 @@ export function Scoreboard({
   latestBall,
   connectionStatus,
   loading,
+  onCitationClick,
 }: ScoreboardProps) {
   if (loading || !match) {
     return (
@@ -252,25 +254,84 @@ export function Scoreboard({
         </div>
       )}
 
-      {/* G2 Auto Innings Summaries */}
+      {/* G2 Auto Innings Summaries + 3 Grounded Highlights */}
       {(match.innings1Summary || match.innings2Summary) && (
-        <div className="space-y-2 border-t border-slate-800/80 bg-slate-950/60 px-4 py-3 sm:px-5">
+        <div className="space-y-3 border-t border-slate-800/80 bg-slate-950/60 px-4 py-3.5 sm:px-5">
           {match.innings1Summary && (
-            <div className="flex items-start gap-2 text-xs text-slate-300">
-              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              <div>
-                <span className="font-semibold text-emerald-300">Innings 1 AI Recap: </span>
-                {match.innings1Summary}
+            <div className="rounded-xl border border-emerald-500/20 bg-emerald-950/20 p-3">
+              <div className="flex items-start gap-2 text-xs text-slate-200">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <div>
+                  <span className="font-semibold text-emerald-300">Innings 1 AI Recap: </span>
+                  {match.innings1Summary}
+                </div>
               </div>
+              {match.innings1Highlights && match.innings1Highlights.length > 0 && (
+                <ol
+                  aria-label="Innings 1 top 3 highlights"
+                  className="mt-2.5 grid gap-2 sm:grid-cols-3"
+                >
+                  {match.innings1Highlights.slice(0, 3).map((h, idx) => (
+                    <li
+                      key={`${h.seq}-${idx}`}
+                      className="flex flex-col justify-between rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 text-[11px]"
+                    >
+                      <div>
+                        <span className="font-bold text-emerald-300">
+                          {idx + 1}. {h.title}
+                        </span>
+                        <p className="mt-1 leading-snug text-slate-300">{h.detail}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onCitationClick?.(h.seq)}
+                        className="mt-2 self-start rounded-md border border-emerald-400/50 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                      >
+                        {h.ballLabel}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
             </div>
           )}
+
           {match.innings2Summary && (
-            <div className="flex items-start gap-2 text-xs text-slate-300">
-              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <div>
-                <span className="font-semibold text-amber-300">Innings 2 AI Recap: </span>
-                {match.innings2Summary}
+            <div className="rounded-xl border border-amber-500/25 bg-amber-950/20 p-3">
+              <div className="flex items-start gap-2 text-xs text-slate-200">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <div>
+                  <span className="font-semibold text-amber-300">Innings 2 AI Recap: </span>
+                  {match.innings2Summary}
+                </div>
               </div>
+              {match.innings2Highlights && match.innings2Highlights.length > 0 && (
+                <ol
+                  aria-label="Innings 2 top 3 highlights"
+                  className="mt-2.5 grid gap-2 sm:grid-cols-3"
+                >
+                  {match.innings2Highlights.slice(0, 3).map((h, idx) => (
+                    <li
+                      key={`${h.seq}-${idx}`}
+                      className="flex flex-col justify-between rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 text-[11px]"
+                    >
+                      <div>
+                        <span className="font-bold text-amber-300">
+                          {idx + 1}. {h.title}
+                        </span>
+                        <p className="mt-1 leading-snug text-slate-300">{h.detail}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onCitationClick?.(h.seq)}
+                        className="mt-2 self-start rounded-md border border-amber-400/50 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300 transition hover:bg-amber-500/20 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      >
+                        {h.ballLabel}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
             </div>
           )}
         </div>

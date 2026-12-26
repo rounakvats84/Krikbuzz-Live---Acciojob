@@ -8,17 +8,24 @@ import {
   type LlmCallOptions,
 } from '../config/ai.js';
 import { db, withDbRetry } from '../config/db.js';
-import { updateCachedBallCommentary } from '../config/redis.js';
-import { balls, inningsSummaries, matches } from '../db/schema.js';
+import { env } from '../config/env.js';
+import {
+  updateCachedBallCommentary,
+  updateCachedMatchInningsSummary,
+} from '../config/redis.js';
+import { balls, inningsSummaries, matches, type InningsHighlight } from '../db/schema.js';
 import { formatBallCode } from '../engine/cricketRules.js';
 import { HttpError } from '../middleware/errors.js';
 import type { SerializedBall, WsHub } from '../ws/wsHub.js';
 import {
   buildDeterministicBallCommentary,
+  buildDeterministicInningsHighlights,
   buildDeterministicInningsSummary,
   buildFactSheetFromRows,
   verifyAskDraft,
   verifyBallCommentaryGrounded,
+  verifyInningsSummaryDraft,
+  type InningsSummaryLlmDraft,
   type LlmAskDraft,
   type MatchFactSheet,
 } from './aiVerifier.js';
@@ -636,39 +643,90 @@ export async function askTheMatch(params: {
   };
 }
 
-// Smart Free-Tier Quota Protection (10 RPM Groq limit):
-// Only call LLM_FAST_* on high-excitement / key balls + enforce per-match cooldown
+// Smart Free-Tier Quota Protection (Groq 100 RPD / 10 RPM limit):
+// Prioritize live LLM_FAST_* commentary for high-excitement moments (wickets, sixes, fours)
+// with a configurable per-match cooldown (default COMMENTARY_COOLDOWN_MS = 20000ms).
+// Wickets and manual Admin /simulate deliveries ALWAYS bypass the cooldown for live responsiveness.
 const lastLlmCommentaryByMatch = new Map<string, number>();
-const LLM_COMMENTARY_MIN_INTERVAL_MS = 6_000;
+
+export function resetCommentaryCooldownForTests(): void {
+  lastLlmCommentaryByMatch.clear();
+}
 
 export function isHighExcitementBall(ball: SerializedBall): boolean {
-  return (
-    ball.runsOffBat === 4 ||
-    ball.runsOffBat === 6 ||
-    ball.isWicket ||
-    ball.extrasType !== null ||
-    (ball.isLegal && ball.legalBallNumber === 6)
-  );
+  return ball.isWicket || ball.runsOffBat === 6 || ball.runsOffBat === 4;
+}
+
+export function shouldTriggerLlmCommentary(params: {
+  ball: SerializedBall;
+  activeViewers: boolean;
+  isAdminSimulated?: boolean;
+  hasCustomProvider?: boolean;
+  cooldownMs?: number;
+  nowMs?: number;
+}): boolean {
+  const {
+    ball,
+    activeViewers,
+    isAdminSimulated = false,
+    hasCustomProvider = false,
+    cooldownMs = env.COMMENTARY_COOLDOWN_MS,
+    nowMs = Date.now(),
+  } = params;
+
+  if (!activeViewers) return false;
+  if (!hasCustomProvider && !isFastLlmConfigured()) return false;
+
+  // Wickets and manual Admin /simulate deliveries bypass cooldown immediately
+  if (ball.isWicket || isAdminSimulated) {
+    return true;
+  }
+
+  if (!isHighExcitementBall(ball)) {
+    return false;
+  }
+
+  const lastCallAt = lastLlmCommentaryByMatch.get(ball.matchId) ?? 0;
+  return nowMs - lastCallAt >= cooldownMs;
 }
 
 /**
- * Section 10A: Async Non-Blocking Ball Commentary + Active-Viewer Guard + 10-RPM Smart Throttle.
+ * Section 10A / Phase 2A Task 3: Async Non-Blocking Ball Commentary
+ * + Active-Viewer Guard + Configurable Cooldown + Wicket/Admin Bypass.
  */
 export async function generateBallCommentaryAsync(params: {
   ball: SerializedBall;
   wsHub: WsHub;
+  isAdminSimulated?: boolean;
+  llmOptions?: LlmCallOptions;
+  cooldownMs?: number;
+  nowMs?: number;
+  skipPersist?: boolean;
 }): Promise<string> {
-  const { ball, wsHub } = params;
+  const {
+    ball,
+    wsHub,
+    isAdminSimulated = false,
+    llmOptions,
+    cooldownMs = env.COMMENTARY_COOLDOWN_MS,
+    nowMs = Date.now(),
+    skipPersist = false,
+  } = params;
   let commentary = buildDeterministicBallCommentary(ball);
 
   try {
     const activeViewers = await wsHub.hasActiveViewers(ball.matchId);
-    const now = Date.now();
-    const lastCallAt = lastLlmCommentaryByMatch.get(ball.matchId) ?? 0;
-    const withinCooldown = now - lastCallAt < LLM_COMMENTARY_MIN_INTERVAL_MS;
+    const shouldCall = shouldTriggerLlmCommentary({
+      ball,
+      activeViewers,
+      isAdminSimulated,
+      hasCustomProvider: Boolean(llmOptions?.overridePrimary),
+      cooldownMs,
+      nowMs,
+    });
 
-    if (activeViewers && isFastLlmConfigured() && isHighExcitementBall(ball) && !withinCooldown) {
-      lastLlmCommentaryByMatch.set(ball.matchId, now);
+    if (shouldCall) {
+      lastLlmCommentaryByMatch.set(ball.matchId, nowMs);
       const llmRes = await callFastLLM(
         [
           {
@@ -693,7 +751,13 @@ export async function generateBallCommentaryAsync(params: {
             }),
           },
         ],
-        { temperature: 0.35, maxTokens: 512, timeoutMs: 12_000 }
+        {
+          temperature: 0.35,
+          maxTokens: 512,
+          timeoutMs: 12_000,
+          purpose: 'commentary',
+          ...llmOptions,
+        }
       );
 
       if (llmRes && verifyBallCommentaryGrounded(llmRes.content, ball)) {
@@ -704,37 +768,98 @@ export async function generateBallCommentaryAsync(params: {
     console.error('[ai] Async ball commentary fallback:', (err as Error).message);
   }
 
-  try {
-    await db
-      .update(balls)
-      .set({ commentary })
-      .where(and(eq(balls.matchId, ball.matchId), eq(balls.seq, ball.seq)));
+  if (!skipPersist) {
+    try {
+      await db
+        .update(balls)
+        .set({ commentary })
+        .where(and(eq(balls.matchId, ball.matchId), eq(balls.seq, ball.seq)));
 
-    await updateCachedBallCommentary(ball.matchId, ball.seq, commentary);
+      await updateCachedBallCommentary(ball.matchId, ball.seq, commentary);
 
-    await wsHub.publish({
-      type: 'commentary_update',
-      matchId: ball.matchId,
-      seq: ball.seq,
-      commentary,
-    });
-  } catch (err) {
-    console.error('[ai] Failed to persist/publish commentary:', (err as Error).message);
+      await wsHub.publish({
+        type: 'commentary_update',
+        matchId: ball.matchId,
+        seq: ball.seq,
+        commentary,
+      });
+    } catch (err) {
+      console.error('[ai] Failed to persist/publish commentary:', (err as Error).message);
+    }
   }
 
   return commentary;
 }
 
+export interface GeneratedInningsSummaryResult {
+  summary: string;
+  highlights: InningsHighlight[];
+  usedLlm: boolean;
+  source: 'llm' | 'deterministic';
+  provider: string;
+  model: string;
+  verificationErrors?: string[];
+}
+
+const INNINGS_SUMMARY_JSON_SCHEMA = {
+  name: 'innings_summary_with_highlights',
+  strict: true,
+  schema: {
+    type: 'object',
+    properties: {
+      summary: { type: 'string' },
+      highlights: {
+        type: 'array',
+        minItems: 3,
+        maxItems: 3,
+        items: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            detail: { type: 'string' },
+            seq: { type: 'integer' },
+          },
+          required: ['title', 'detail', 'seq'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['summary', 'highlights'],
+    additionalProperties: false,
+  },
+};
+
+function parseInningsSummaryDraft(content: string): InningsSummaryLlmDraft | null {
+  const trimmed = content
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  try {
+    return JSON.parse(trimmed) as InningsSummaryLlmDraft;
+  } catch {
+    const match = trimmed.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try {
+      return JSON.parse(match[0]) as InningsSummaryLlmDraft;
+    } catch {
+      return null;
+    }
+  }
+}
+
 /**
- * Section 10C: G2 Auto Innings Summary triggered asynchronously when Innings 1 or 2 ends.
+ * Section 10C / Task 2 (Phase 2A): G2 Auto Innings Summary with EXACTLY 3 Grounded Highlights.
+ * Triggered asynchronously whenever Innings 1 or Innings 2 ends.
  */
 export async function generateInningsSummaryAsync(params: {
   matchId: string;
   cycle: number;
   innings: number;
   wsHub: WsHub;
-}): Promise<string | null> {
-  const { matchId, cycle, innings, wsHub } = params;
+  llmOptions?: LlmCallOptions;
+}): Promise<GeneratedInningsSummaryResult | null> {
+  const { matchId, cycle, innings, wsHub, llmOptions } = params;
   try {
     const factSheet = await loadMatchFactSheet(matchId);
     if (factSheet.match.cycle !== cycle) {
@@ -743,9 +868,24 @@ export async function generateInningsSummaryAsync(params: {
 
     const inn = factSheet.inningsStats.find((i) => i.innings === innings);
     let summary = buildDeterministicInningsSummary(factSheet, innings);
+    let highlights = buildDeterministicInningsHighlights(factSheet, innings);
+    let usedLlm = false;
+    let source: 'llm' | 'deterministic' = 'deterministic';
+    let provider = 'deterministic-fallback';
+    let model = 'local-fact-sheet';
+    let lastVerificationErrors: string[] | undefined;
 
     const activeViewers = await wsHub.hasActiveViewers(matchId);
-    if (inn && activeViewers && isSmartLlmConfigured()) {
+    const shouldTryLlm =
+      Boolean(inn) &&
+      (Boolean(llmOptions?.overridePrimary) || (activeViewers && isSmartLlmConfigured()));
+
+    if (inn && shouldTryLlm) {
+      let attemptProvider = 'unknown';
+      let attemptModel = env.LLM_SMART_MODEL;
+      let fallbackReason: string | null = null;
+      let verificationErrors: string[] = [];
+
       try {
         const target = factSheet.match.target;
         let matchResult: string;
@@ -763,57 +903,149 @@ export async function generateInningsSummaryAsync(params: {
           matchResult = `${inn.battingTeam} finished on ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs.`;
         }
 
-        const llmRes = await callSmartLLM(
-          [
-            {
-              role: 'system',
-              content:
-                'Write a concise 2-sentence cricket innings summary strictly grounded in the JSON stats. Use the exact matchResult provided (never claim the Innings 1 team was chasing a target, and never say a chasing winner won by runs instead of wickets). Include the exact score (runs/wickets), overs, and top scorer. Do not invent any numbers not in the JSON.',
-            },
-            {
+        const inningsBalls = inn.allSeqs
+          .map((s) => factSheet.ballsBySeq.get(s))
+          .filter((b): b is NonNullable<typeof b> => Boolean(b))
+          .map((b) => ({
+            seq: b.seq,
+            ballCode: b.ballCode,
+            overNumber: b.overNumber,
+            batter: b.batter,
+            bowler: b.bowler,
+            totalRuns: b.totalRuns,
+            runsOffBat: b.runsOffBat,
+            extrasType: b.extrasType,
+            isWicket: b.isWicket,
+            wicketType: b.wicketType,
+            scoreAfter: b.scoreAfter,
+          }));
+
+        const systemPrompt = [
+          'You are Krikbuzz Live Analyst. Produce a grounded JSON innings recap with a concise 2-sentence "summary" and EXACTLY 3 "highlights" (1. top batter, 2. key wicket/bowling spell, 3. biggest over or match-winning ball).',
+          'Strict Rules:',
+          `1. Write the exact innings score using compact cricket notation "${inn.runs}/${inn.wickets}" in "summary" and respect matchResult verbatim (never say Innings 1 fell short of a target; never say a chasing winner won by runs instead of wickets).`,
+          '2. Every highlight MUST cite an integer "seq" that exists in inningsValidSeqs (prefer picking seqs from keyDeliveries or candidateHighlights). NEVER mention internal seq numbers inside prose ("summary", "title", or "detail") — put seq ONLY in the JSON "seq" field.',
+          '3. EVERY number in summary, title, and detail MUST come verbatim from the provided JSON stats — zero invented numbers. Use natural singular/plural grammar (e.g. "1 four", "1 six", "2 fours", "2 sixes").',
+          '4. Return STRICT JSON ONLY matching {"summary": string, "highlights": [{"title": string, "detail": string, "seq": integer}]}.',
+        ].join('\n');
+
+        const userPayload = JSON.stringify({
+          innings,
+          battingTeam: inn.battingTeam,
+          bowlingTeam: inn.bowlingTeam,
+          runs: inn.runs,
+          wickets: inn.wickets,
+          oversDisplay: inn.oversDisplay,
+          fours: inn.fours,
+          sixes: inn.sixes,
+          topScorer: inn.topScorer,
+          bestBowler: inn.bestBowler,
+          overs: inn.overs,
+          ...(innings === 1
+            ? { targetSetForOpponent: inn.runs + 1 }
+            : { targetChased: target }),
+          matchResult,
+          inningsValidSeqs: inn.allSeqs,
+          candidateHighlights: highlights.map((h) => ({
+            title: h.title,
+            seq: h.seq,
+            ballLabel: h.ballLabel,
+          })),
+          keyDeliveries: inningsBalls.filter(
+            (b) => b.isWicket || b.runsOffBat >= 4 || b.seq === inn.allSeqs[inn.allSeqs.length - 1]
+          ),
+        });
+
+        let retryFeedback: string | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const messages: Array<{ role: 'system' | 'user'; content: string }> = [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPayload },
+          ];
+          if (retryFeedback) {
+            messages.push({
               role: 'user',
-              content: JSON.stringify({
-                innings,
-                battingTeam: inn.battingTeam,
-                bowlingTeam: inn.bowlingTeam,
-                runs: inn.runs,
-                wickets: inn.wickets,
-                oversDisplay: inn.oversDisplay,
-                fours: inn.fours,
-                sixes: inn.sixes,
-                topScorer: inn.topScorer,
-                bestBowler: inn.bestBowler,
-                ...(innings === 1
-                  ? { targetSetForOpponent: inn.runs + 1 }
-                  : { targetChased: target }),
-                matchResult,
-              }),
-            },
-          ],
-          { temperature: 0.2, maxTokens: 1024, timeoutMs: 18_000 }
-        );
-
-        if (llmRes) {
-          const candidate = llmRes.content.trim();
-          // Verify key score tokens + cricket semantics before accepting
-          const scoreToken = `${inn.runs}/${inn.wickets}`;
-          const topName = inn.topScorer?.batter.split(' ').pop() ?? '';
-          const invalidInn1Chase =
-            innings === 1 && /\b(fell\s+(just\s+)?short|falling\s+(just\s+)?short|chasing\s+a\s+target)\b/i.test(candidate);
-          const invalidChaseWinByRuns =
-            innings === 2 && target !== null && inn.runs >= target && /\bwon\s+by\s+\d+\s+runs?\b/i.test(candidate);
-
-          if (
-            !invalidInn1Chase &&
-            !invalidChaseWinByRuns &&
-            candidate.includes(scoreToken) &&
-            (!topName || candidate.toLowerCase().includes(topName.toLowerCase()))
-          ) {
-            summary = candidate;
+              content: `Your previous JSON draft failed deterministic verification: ${retryFeedback}. Fix those exact errors using ONLY numbers and seq IDs from the JSON stats above.`,
+            });
           }
+
+          const llmRes = await callSmartLLM(messages, {
+            temperature: attempt === 0 ? 0.2 : 0.1,
+            maxTokens: 1024,
+            timeoutMs: 20_000,
+            jsonSchema: INNINGS_SUMMARY_JSON_SCHEMA,
+            ...llmOptions,
+          });
+
+          if (!llmRes) {
+            fallbackReason = 'llm_unconfigured_or_empty';
+            break;
+          }
+
+          attemptProvider = llmRes.provider;
+          attemptModel = llmRes.model;
+
+          const parsed = parseInningsSummaryDraft(llmRes.content);
+          if (!parsed) {
+            fallbackReason = 'json_parse_failed';
+            verificationErrors = ['Invalid JSON syntax in innings summary response'];
+            retryFeedback = verificationErrors.join('; ');
+            continue;
+          }
+
+          const verification = verifyInningsSummaryDraft(parsed, factSheet, innings);
+          if (verification.ok) {
+            summary = verification.summary;
+            highlights = verification.highlights;
+            usedLlm = true;
+            source = 'llm';
+            provider = llmRes.provider;
+            model = llmRes.model;
+            fallbackReason = null;
+            verificationErrors = [];
+            break;
+          }
+
+          fallbackReason = 'stage4_verification_failed';
+          verificationErrors = verification.errors;
+          retryFeedback = verification.errors.join('; ');
+        }
+
+        if (usedLlm) {
+          console.info(
+            '[ai] Innings summary generated:',
+            JSON.stringify({ matchId, cycle, innings, source, provider, model })
+          );
+        } else {
+          lastVerificationErrors = verificationErrors;
+          console.warn(
+            '[ai] Innings summary fallback:',
+            JSON.stringify({
+              matchId,
+              cycle,
+              innings,
+              provider: attemptProvider,
+              model: attemptModel,
+              reason: fallbackReason ?? 'unknown',
+              verificationErrors,
+            })
+          );
         }
       } catch (err) {
-        console.error('[ai] Innings summary LLM fallback:', (err as Error).message);
+        const errMsg = (err as Error).message;
+        lastVerificationErrors = [errMsg];
+        console.warn(
+          '[ai] Innings summary fallback:',
+          JSON.stringify({
+            matchId,
+            cycle,
+            innings,
+            provider: attemptProvider,
+            model: attemptModel,
+            reason: 'llm_request_error',
+            verificationErrors: [errMsg],
+          })
+        );
       }
     }
 
@@ -826,32 +1058,41 @@ export async function generateInningsSummaryAsync(params: {
           sixes: inn.sixes,
           topScorer: inn.topScorer,
           bestBowler: inn.bestBowler,
+          aiMeta: { source, provider, model },
         }
-      : { runs: factSheet.match.runs, wickets: factSheet.match.wickets };
+      : {
+          runs: factSheet.match.runs,
+          wickets: factSheet.match.wickets,
+          aiMeta: { source, provider, model },
+        };
 
-    await db
-      .insert(inningsSummaries)
-      .values({
-        matchId,
-        cycle,
-        innings,
-        asOfSeq: factSheet.match.asOfSeq,
-        summary,
-        statsSnapshot,
-      })
-      .onConflictDoUpdate({
-        target: [inningsSummaries.matchId, inningsSummaries.cycle, inningsSummaries.innings],
-        set: { summary, asOfSeq: factSheet.match.asOfSeq, statsSnapshot },
-      });
+    await Promise.all([
+      db
+        .update(matches)
+        .set(
+          innings === 1
+            ? { innings1Summary: summary, innings1Highlights: highlights, updatedAt: new Date() }
+            : { innings2Summary: summary, innings2Highlights: highlights, updatedAt: new Date() }
+        )
+        .where(and(eq(matches.id, matchId), eq(matches.cycle, cycle))),
+      db
+        .insert(inningsSummaries)
+        .values({
+          matchId,
+          cycle,
+          innings,
+          asOfSeq: factSheet.match.asOfSeq,
+          summary,
+          highlights,
+          statsSnapshot,
+        })
+        .onConflictDoUpdate({
+          target: [inningsSummaries.matchId, inningsSummaries.cycle, inningsSummaries.innings],
+          set: { summary, highlights, asOfSeq: factSheet.match.asOfSeq, statsSnapshot },
+        }),
+    ]);
 
-    await db
-      .update(matches)
-      .set(
-        innings === 1
-          ? { innings1Summary: summary, updatedAt: new Date() }
-          : { innings2Summary: summary, updatedAt: new Date() }
-      )
-      .where(and(eq(matches.id, matchId), eq(matches.cycle, cycle)));
+    await updateCachedMatchInningsSummary(matchId, cycle, innings, summary, highlights);
 
     await wsHub.publish({
       type: 'innings_summary',
@@ -859,9 +1100,20 @@ export async function generateInningsSummaryAsync(params: {
       cycle,
       innings,
       summary,
+      highlights,
     });
 
-    return summary;
+    return {
+      summary,
+      highlights,
+      usedLlm,
+      source,
+      provider,
+      model,
+      ...(lastVerificationErrors && lastVerificationErrors.length > 0
+        ? { verificationErrors: lastVerificationErrors }
+        : {}),
+    };
   } catch (err) {
     console.error('[ai] generateInningsSummaryAsync error:', (err as Error).message);
     return null;

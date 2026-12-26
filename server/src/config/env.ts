@@ -42,6 +42,10 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters').default('dev-fallback-secret-change-in-production-64-chars'),
   JWT_EXPIRES_IN: z.string().default('7d'),
 
+  VAPID_PUBLIC_KEY: z.string().default(''),
+  VAPID_PRIVATE_KEY: z.string().default(''),
+  VAPID_SUBJECT: z.string().default('mailto:admin@krikbuzz.test'),
+
   LLM_SMART_BASE_URL: z.string().default('https://api.groq.com/openai/v1'),
   LLM_SMART_API_KEY: z.string().default(''),
   LLM_SMART_MODEL: z.string().default('openai/gpt-oss-120b'),
@@ -55,6 +59,7 @@ const envSchema = z.object({
   LLM_FAST_FALLBACK_BASE_URL: z.string().default(''),
   LLM_FAST_FALLBACK_API_KEY: z.string().default(''),
   LLM_FAST_FALLBACK_MODEL: z.string().default(''),
+  COMMENTARY_COOLDOWN_MS: z.coerce.number().int().min(0).max(300000).default(20000),
 
   MODERATION_PROVIDER: z.enum(['openai', 'llm-fast', 'local-only']).default('local-only'),
   OPENAI_MODERATION_API_KEY: z.string().default(''),

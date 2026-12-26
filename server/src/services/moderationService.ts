@@ -236,7 +236,7 @@ async function classifyWithFastLlm(
         { role: 'system', content: LAYER2_MODERATION_SYSTEM_PROMPT },
         { role: 'user', content: `Message to classify: ${JSON.stringify(text)}` },
       ],
-      { jsonMode: true, temperature: 0, maxTokens: 512, timeoutMs: 12_000, ...llmOptions }
+      { jsonMode: true, temperature: 0, maxTokens: 512, timeoutMs: 12_000, purpose: 'moderation', ...llmOptions }
     );
 
     if (!llmRes) {

@@ -20,6 +20,13 @@ export interface ScoreAfterSnapshot {
   status: MatchStatus;
 }
 
+export interface InningsHighlight {
+  title: string;
+  detail: string;
+  seq: number;
+  ballLabel: string;
+}
+
 export interface MatchItem {
   id: string;
   title: string;
@@ -39,6 +46,8 @@ export interface MatchItem {
   oversDisplay: string;
   innings1Summary: string | null;
   innings2Summary: string | null;
+  innings1Highlights?: InningsHighlight[] | null;
+  innings2Highlights?: InningsHighlight[] | null;
   updatedAt: string;
 }
 
@@ -120,7 +129,14 @@ export type WsFrame =
   | { type: 'leaderboard_update'; matchId: string; cycle: number; entries: LeaderboardEntry[] }
   | { type: 'match_state'; matchId: string; match: MatchItem }
   | { type: 'cycle_reset'; matchId: string; cycle: number; message: string }
-  | { type: 'innings_summary'; matchId: string; cycle: number; innings: number; summary: string }
+  | {
+      type: 'innings_summary';
+      matchId: string;
+      cycle: number;
+      innings: number;
+      summary: string;
+      highlights?: InningsHighlight[];
+    }
   | { type: 'error'; matchId: string; code: string; retryable: boolean; message: string };
 
 export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'disconnected';

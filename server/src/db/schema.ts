@@ -32,6 +32,13 @@ export interface ScoreAfterSnapshot {
   status: MatchStatus;
 }
 
+export interface InningsHighlight {
+  title: string;
+  detail: string;
+  seq: number;
+  ballLabel: string;
+}
+
 export const users = pgTable(
   'users',
   {
@@ -63,6 +70,8 @@ export const matches = pgTable('matches', {
   lastSeq: integer('last_seq').notNull().default(0),
   innings1Summary: text('innings_1_summary'),
   innings2Summary: text('innings_2_summary'),
+  innings1Highlights: jsonb('innings_1_highlights').$type<InningsHighlight[] | null>(),
+  innings2Highlights: jsonb('innings_2_highlights').$type<InningsHighlight[] | null>(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -167,6 +176,7 @@ export const inningsSummaries = pgTable(
     innings: integer('innings').notNull(),
     asOfSeq: integer('as_of_seq').notNull(),
     summary: text('summary').notNull(),
+    highlights: jsonb('highlights').$type<InningsHighlight[]>().notNull().default([]),
     statsSnapshot: jsonb('stats_snapshot').$type<Record<string, unknown>>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -179,9 +189,27 @@ export const inningsSummaries = pgTable(
   ]
 );
 
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    matchId: text('match_id').notNull().default('demo'),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('push_subscriptions_endpoint_uniq').on(table.endpoint),
+    index('push_subscriptions_match_idx').on(table.matchId),
+  ]
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type MatchRow = typeof matches.$inferSelect;
 export type BallRow = typeof balls.$inferSelect;
 export type PredictionRow = typeof predictions.$inferSelect;
 export type ChatMessageRow = typeof chatMessages.$inferSelect;
 export type InningsSummaryRow = typeof inningsSummaries.$inferSelect;
+export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;

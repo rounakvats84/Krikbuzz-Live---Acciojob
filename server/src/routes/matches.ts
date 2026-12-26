@@ -176,6 +176,7 @@ export function createMatchesRouter(wsHub: WsHub): Router {
         matchId,
         delivery: parsed.data,
         wsHub,
+        isAdminSimulated: true,
       });
 
       res.status(201).json({

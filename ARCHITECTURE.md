@@ -8,15 +8,17 @@ This document describes the end-to-end architecture, relational data model, dete
 
 ```mermaid
 flowchart LR
-    subgraph Clients["Browser Clients (Incognito-Safe React + Vite)"]
-        UI["Scoreboard, BallFeed, Predictions, Chat, AskMatch"]
-        WSM["Raw WS Manager (since=lastSeq + backoff)"]
+    subgraph Clients["Browser Clients (Installable PWA + Incognito-Safe React)"]
+        UI["Scoreboard + G2 3-Highlights, BallFeed, Predictions, Chat, Voice AskMatch"]
+        SW["Unified Service Worker (injectManifest: Offline Shell + NetworkFirst + Web Push)"]
+        WSM["Raw WS Manager (http->ws / https->wss, since=lastSeq + backoff)"]
     end
 
     subgraph Backend["Stateless Backend Tier (Express + Raw ws)"]
         I1["Instance 1 (RUN_DEMO_SIMULATOR=true)"]
         I2["Instance 2..N (RUN_DEMO_SIMULATOR=false)"]
         Lock["Per-Match Distributed Lock + Single-Writer Pipeline"]
+        Push["Single-Writer Wicket Web Push (VAPID + 410 Auto-Prune)"]
         AI["4-Stage AI Guardrail Pipeline + Active-Viewer Guard"]
     end
 
@@ -28,15 +30,16 @@ flowchart LR
     end
 
     subgraph DataLayer["Neon Postgres (Drizzle ORM + Retry Wrapper)"]
-        PG["users, matches, balls, predictions, chat_messages, innings_summaries"]
+        PG["users, matches, balls, predictions, chat_messages, innings_summaries, push_subscriptions"]
     end
 
     subgraph ExternalAI["Provider-Agnostic OpenAI-Compatible APIs"]
-        Smart["Smart LLM: Groq gpt-oss-120b -> Gemini 3.8 Flash"]
-        Fast["Fast LLM: Groq gpt-oss-20b -> Gemini 3.5 Flash-Lite"]
-        Mod["Layer 2 Safety Classifier (llm-fast / omni-moderation)"]
+        Smart["Smart LLM: Groq gpt-oss-120b -> Groq qwen3.8-27b"]
+        Fast["Fast LLM: Groq gpt-oss-20b -> Groq gpt-oss-safeguard-20b"]
+        Mod["Layer 2/3 Moderation (OpenAI omni-moderation + llm-fast gray-zone)"]
     end
 
+    UI <--> SW
     UI -->|HTTP + Bearer JWT| I1
     UI -->|HTTP + Bearer JWT| I2
     WSM <-->|WS /ws?matchId&since| I1
@@ -50,6 +53,8 @@ flowchart LR
     Lock -->|Atomic SQL Tx| PG
     Lock -->|ZADD + Meta| Cache
     Lock --> PubSub
+    Lock -->|on isWicket| Push
+    Push -->|Web Push VAPID| SW
 
     PubSub -->|pmessage fan-out| I1
     PubSub -->|pmessage fan-out| I2
@@ -77,7 +82,8 @@ All 6 tables are managed via Drizzle ORM migrations (`server/src/db/schema.ts`):
 | `balls` | `id` (UUID) | `match_id`, `cycle`, `seq`, `innings`, `over`, `ball_in_over`, `legal_ball_number`, `is_legal`, `runs_off_bat`, `extras_runs`, `total_runs`, `extras_type`, `is_wicket`, `wicket_type`, `batter`, `bowler`, `score_after` (JSONB), `commentary` | Unique index `(match_id, seq)`; composite index `(match_id, cycle, seq)` |
 | `predictions` | `id` (UUID) | `match_id`, `cycle`, `user_id`, `innings`, `over`, `bucket`, `points_awarded`, `status`, `created_at`, `scored_at` | Unique constraint `(match_id, cycle, innings, over, user_id)` prevents double submissions under concurrency; settlement index `(match_id, cycle, innings, over, status)` |
 | `chat_messages` | `id` (UUID) | `match_id`, `cycle`, `user_id`, `user_name`, `text`, `created_at` | Only moderation-approved rows are inserted; indexed on `(match_id, created_at)` and `(match_id, cycle)` |
-| `innings_summaries` | `id` (UUID) | `match_id`, `cycle`, `innings`, `as_of_seq`, `summary`, `stats_snapshot` (JSONB) | Unique index `(match_id, cycle, innings)` |
+| `innings_summaries` | `id` (UUID) | `match_id`, `cycle`, `innings`, `as_of_seq`, `summary`, `highlights` (JSONB array of 3 grounded highlights), `stats_snapshot` (JSONB) | Unique index `(match_id, cycle, innings)` |
+| `push_subscriptions` | `id` (UUID) | `endpoint`, `p256dh`, `auth`, `match_id`, `user_id` (nullable), `created_at` | Unique index on `endpoint`; indexed on `match_id`; auto-pruned on Web Push `410`/`404` |
 
 ### Automatic Retention Sweep
 When `demo` transitions from `cycle = C` to `cycle = C + 1`, an asynchronous retention job prunes rows from `balls`, `chat_messages`, and `predictions` where `cycle < C - 2`, bounding database growth for multi-week continuous operation while preserving the active cycle and recent history. `matches.last_seq` is **never** reset.
@@ -155,7 +161,29 @@ stateDiagram-v2
 
 ---
 
-## 6. Trade-Offs & 100,000-Fan Scaling Ladder
+## 6. Phase 2A Enhancements: G2 3-Highlights, Web Push, Offline PWA & Voice Ask
+
+### G2 AI Innings Summary + 3 Grounded Highlights
+- When Innings 1 or Innings 2 ends, `generateInningsSummaryAsync` calls `LLM_SMART_*` (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b`) using Groq JSON Schema Mode (`strict: true`, `max_completion_tokens >= 1024`, omitting `reasoning_format: "raw"`).
+- `verifyInningsSummaryDraft` enforces exact length `3`, validates every highlight `seq` against that innings' deliveries, reconciles every standalone number against `factSheet.allowedNumbers`, checks Innings 1 target-setting vs Innings 2 wicket-margin semantics, and attaches canonical `Ov X.Y · #<seq>` labels (`formatBallCitationLabel`).
+- On LLM failure or empty viewer room, `buildDeterministicInningsHighlights` synthesizes 3 exact grounded highlights (Top Scorer, Key Wicket / Best Spell, Biggest Over / Match-Winning Finish) so every innings always displays 3 clickable highlight chips.
+
+### Bonus 1: Single-Writer Web Push Wicket Notifications (VAPID)
+- Powered by `web-push` with VAPID keys stored strictly in `.env` (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`) and subscriptions persisted in Neon `push_subscriptions`.
+- Triggered asynchronously inside `ballProcessor.ts` immediately after a committed delivery has `ball.isWicket === true` — because delivery processing is serialized by `withMatchLock` + single-writer demo lease, G1 multi-instance deployments never send duplicate push alerts.
+- Stale endpoints returning HTTP `410 Gone` or `404` are automatically deleted from Neon. The frontend bell button never auto-prompts on load, provides iOS Safari Add-to-Home-Screen and Incognito guidance, and falls back to an in-tab visual toast + Web Audio chime when OS push is blocked.
+
+### Bonus 2: Offline PWA Scorecard (`vite-plugin-pwa` `injectManifest`)
+- A single unified Service Worker (`client/src/sw.ts`) combines Workbox app-shell precaching (`precacheAndRoute(self.__WB_MANIFEST)` + `NavigationRoute` fallback to `/index.html`), `NetworkFirst` runtime caching (`3s` timeout) for `GET /api/matches*`, and `push` / `notificationclick` listeners for Bonus 1.
+- Live updates persist a compact per-match snapshot (`match`, current-cycle `balls`, `leaderboard`, `lastSeq`, `lastBallCode`, `lastSyncedAt`) to `localStorage`. On full offline reload, the app renders the cached scorecard immediately with a persistent Offline Mode banner, disables live-only actions cleanly, and auto-resyncs via `/ws?matchId=...&since=lastSeq` upon reconnect.
+
+### Bonus 3: Voice "Ask the Match" (Web Speech API + Speech Synthesis)
+- `AskMatch.tsx` integrates native `SpeechRecognition` / `webkitSpeechRecognition` (`interimResults: true`, live pulsing listening indicator) and auto-submits the finalized transcript through the exact same 4-stage grounded `/api/matches/:id/ask` pipeline.
+- Optional `window.speechSynthesis` **"Read aloud"** toggle (with Stop control) speaks verified answers cleanly while displaying clickable `Ov X.Y · #<seq>` citation chips.
+
+---
+
+## 7. Trade-Offs & 100,000-Fan Scaling Ladder
 
 Running Krikbuzz Live cleanly for 50–1,000 concurrent fans locally differs significantly from surviving an India-vs-Pakistan last-over chase with **100,000 concurrent fans**. Below are the bottlenecks, our Iteration 1 foundation, and the exact architectural evolution:
 

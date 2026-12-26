@@ -148,13 +148,29 @@ export async function cacheHotBallAndState(
     const ballsKey = getBallsZsetKey(matchId);
     const metaKey = getMatchMetaKey(matchId);
 
-    // Preserve cacheComplete=true if already warm or if a brand-new cycle just started at Ball 1
+    // Preserve cacheComplete=true & any async G2 summaries/highlights on the same cycle
     let cacheComplete = Boolean(options.cycleStartedFresh);
-    if (!cacheComplete) {
+    const nextMatch = JSON.parse(serializedMatch) as Record<string, unknown>;
+    if (!options.cycleStartedFresh) {
       const existingRaw = await redis.get(metaKey);
       if (existingRaw) {
-        const parsed = JSON.parse(existingRaw) as { cacheComplete?: boolean };
+        const parsed = JSON.parse(existingRaw) as {
+          match?: Record<string, unknown>;
+          cacheComplete?: boolean;
+        };
         cacheComplete = Boolean(parsed.cacheComplete);
+        if (parsed.match && parsed.match.cycle === nextMatch.cycle) {
+          for (const field of [
+            'innings1Summary',
+            'innings1Highlights',
+            'innings2Summary',
+            'innings2Highlights',
+          ]) {
+            if (!nextMatch[field] && parsed.match[field]) {
+              nextMatch[field] = parsed.match[field];
+            }
+          }
+        }
       }
     }
 
@@ -166,7 +182,7 @@ export async function cacheHotBallAndState(
     pipeline.expire(ballsKey, 3600);
     pipeline.set(
       metaKey,
-      JSON.stringify({ match: JSON.parse(serializedMatch), cacheComplete }),
+      JSON.stringify({ match: nextMatch, cacheComplete }),
       'EX',
       3600
     );
@@ -224,6 +240,35 @@ export async function updateCachedBallCommentary(
     pipeline.zadd(ballsKey, seq, JSON.stringify(ballObj));
     pipeline.expire(ballsKey, 3600);
     await pipeline.exec();
+  } catch {
+    // Non-fatal cache update
+  }
+}
+
+export async function updateCachedMatchInningsSummary(
+  matchId: string,
+  cycle: number,
+  innings: number,
+  summary: string,
+  highlights: unknown[]
+): Promise<void> {
+  try {
+    const metaKey = getMatchMetaKey(matchId);
+    const raw = await redis.get(metaKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as {
+      match?: Record<string, unknown>;
+      cacheComplete?: boolean;
+    };
+    if (!parsed.match || parsed.match.cycle !== cycle) return;
+    if (innings === 1) {
+      parsed.match.innings1Summary = summary;
+      parsed.match.innings1Highlights = highlights;
+    } else {
+      parsed.match.innings2Summary = summary;
+      parsed.match.innings2Highlights = highlights;
+    }
+    await redis.set(metaKey, JSON.stringify(parsed), 'EX', 3600);
   } catch {
     // Non-fatal cache update
   }

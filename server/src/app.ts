@@ -8,6 +8,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createPushRouter } from './routes/push.js';
 import { WsHub, type WsHubOptions } from './ws/wsHub.js';
 
 export interface ServerBundle {
@@ -78,6 +79,7 @@ export function createAppServer(options: CreateServerOptions = {}): ServerBundle
   );
   app.use('/api/auth', createAuthRouter());
   app.use('/api/matches', createMatchesRouter(wsHub));
+  app.use('/api/push', createPushRouter());
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });

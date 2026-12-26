@@ -12,7 +12,13 @@ import {
   redis,
   warmHotReplayCache,
 } from '../config/redis.js';
-import { balls, matches, type BallRow, type MatchRow } from '../db/schema.js';
+import {
+  balls,
+  matches,
+  type BallRow,
+  type InningsHighlight,
+  type MatchRow,
+} from '../db/schema.js';
 import { formatOversDisplay } from '../engine/cricketRules.js';
 
 export interface SerializedMatch {
@@ -34,6 +40,8 @@ export interface SerializedMatch {
   oversDisplay: string;
   innings1Summary: string | null;
   innings2Summary: string | null;
+  innings1Highlights: InningsHighlight[] | null;
+  innings2Highlights: InningsHighlight[] | null;
   updatedAt: string;
 }
 
@@ -87,7 +95,14 @@ export type WsFrame =
   | { type: 'leaderboard_update'; matchId: string; cycle: number; entries: LeaderboardEntry[] }
   | { type: 'match_state'; matchId: string; match: SerializedMatch }
   | { type: 'cycle_reset'; matchId: string; cycle: number; message: string }
-  | { type: 'innings_summary'; matchId: string; cycle: number; innings: number; summary: string }
+  | {
+      type: 'innings_summary';
+      matchId: string;
+      cycle: number;
+      innings: number;
+      summary: string;
+      highlights: InningsHighlight[];
+    }
   | { type: 'error'; matchId: string; code: string; retryable: boolean; message: string };
 
 export function serializeMatch(m: MatchRow): SerializedMatch {
@@ -110,6 +125,8 @@ export function serializeMatch(m: MatchRow): SerializedMatch {
     oversDisplay: formatOversDisplay(m.currentOver, m.legalBallsInOver),
     innings1Summary: m.innings1Summary,
     innings2Summary: m.innings2Summary,
+    innings1Highlights: m.innings1Highlights ?? null,
+    innings2Highlights: m.innings2Highlights ?? null,
     updatedAt: m.updatedAt.toISOString(),
   };
 }

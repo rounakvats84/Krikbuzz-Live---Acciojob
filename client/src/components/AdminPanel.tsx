@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Shield, Zap } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { ExtrasType, MatchItem } from '../types';
@@ -6,6 +6,7 @@ import type { ExtrasType, MatchItem } from '../types';
 interface AdminPanelProps {
   matches: MatchItem[];
   activeMatchId: string;
+  isOffline?: boolean;
   onSelectMatch: (matchId: string) => void;
 }
 
@@ -58,12 +59,21 @@ const QUICK_DELIVERIES: QuickAction[] = [
   },
 ];
 
-export function AdminPanel({ matches, activeMatchId, onSelectMatch }: AdminPanelProps) {
+export function AdminPanel({
+  matches,
+  activeMatchId,
+  isOffline = false,
+  onSelectMatch,
+}: AdminPanelProps) {
   const [targetMatchId, setTargetMatchId] = useState(activeMatchId);
   const [batter, setBatter] = useState('');
   const [bowler, setBowler] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTargetMatchId(activeMatchId);
+  }, [activeMatchId]);
 
   async function pushDelivery(action: QuickAction) {
     setBusy(true);
@@ -104,12 +114,14 @@ export function AdminPanel({ matches, activeMatchId, onSelectMatch }: AdminPanel
           </label>
           <select
             id="admin-match-select"
+            name="adminTargetMatch"
             value={targetMatchId}
+            disabled={isOffline}
             onChange={(e) => {
               setTargetMatchId(e.target.value);
               onSelectMatch(e.target.value);
             }}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-white focus:border-amber-400 focus:outline-none"
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-white focus:border-amber-400 focus:outline-none disabled:opacity-60"
           >
             {matches.map((m) => (
               <option key={m.id} value={m.id}>
@@ -122,18 +134,26 @@ export function AdminPanel({ matches, activeMatchId, onSelectMatch }: AdminPanel
 
       <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
         <input
+          id="admin-batter-override"
+          name="adminBatter"
           type="text"
+          autoComplete="off"
+          disabled={isOffline}
           value={batter}
           onChange={(e) => setBatter(e.target.value)}
           placeholder="Optional batter override (e.g. V. Kohli)"
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
         />
         <input
+          id="admin-bowler-override"
+          name="adminBowler"
           type="text"
+          autoComplete="off"
+          disabled={isOffline}
           value={bowler}
           onChange={(e) => setBowler(e.target.value)}
           placeholder="Optional bowler override (e.g. M. Starc)"
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none disabled:opacity-60"
         />
       </div>
 
@@ -142,15 +162,21 @@ export function AdminPanel({ matches, activeMatchId, onSelectMatch }: AdminPanel
           <button
             key={action.label}
             type="button"
-            disabled={busy}
+            disabled={busy || isOffline}
             onClick={() => void pushDelivery(action)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:brightness-110 disabled:opacity-50 ${action.style}`}
+            className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 ${action.style}`}
           >
             <Zap className="h-3 w-3" />
             {action.label}
           </button>
         ))}
       </div>
+
+      {isOffline && (
+        <p className="mt-2.5 text-xs text-amber-300">
+          Requires internet connection — Admin simulation is disabled while offline.
+        </p>
+      )}
 
       {statusMsg && (
         <p role="status" className="mt-2.5 text-xs text-amber-200/90">

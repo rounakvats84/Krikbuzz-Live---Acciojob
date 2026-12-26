@@ -2,15 +2,16 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createAppServer, type ServerBundle } from '../src/app.js';
 import { db } from '../src/config/db.js';
 import { redis } from '../src/config/redis.js';
-import { balls, chatMessages, inningsSummaries, matches, predictions, users } from '../src/db/schema.js';
+import { balls, chatMessages, inningsSummaries, matches, predictions, pushSubscriptions, users } from '../src/db/schema.js';
 import { SEEDED_ACCOUNTS } from '../src/db/seed.js';
-import { askTheMatch } from '../src/services/aiService.js';
+import { askTheMatch, generateInningsSummaryAsync } from '../src/services/aiService.js';
 import { settleOverPredictions } from '../src/services/predictionService.js';
+import { setPushTransportForTests } from '../src/services/pushService.js';
 
 describe('API Contract & Integration Tests (Neon Postgres + Local Docker Redis)', () => {
   let bundle: ServerBundle;
@@ -509,16 +510,16 @@ describe('API Contract & Integration Tests (Neon Postgres + Local Docker Redis)'
     }
   });
 
-  it('G2 Auto Innings Summaries are persisted in Neon for completed innings', async () => {
+  it('G2 Auto Innings Summaries with 3 Grounded Highlights are persisted in Neon and returned on match API', async () => {
     // Wait briefly for async G2 summary jobs triggered by earlier innings endings to flush
     let rows: Array<typeof inningsSummaries.$inferSelect> = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 30; i++) {
       rows = await db
         .select()
         .from(inningsSummaries)
         .where(eq(inningsSummaries.matchId, testMatchId));
       if (rows.length >= 2) break;
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 200));
     }
 
     expect(rows.length).toBeGreaterThanOrEqual(2);
@@ -526,5 +527,242 @@ describe('API Contract & Integration Tests (Neon Postgres + Local Docker Redis)'
     const inn2 = rows.find((r) => r.innings === 2);
     expect(inn1?.summary).toContain('8/0');
     expect(inn2?.summary).toContain('12/0');
+
+    // Assert exact 3 grounded highlights with valid Ov X.Y · #<seq> labels for both innings
+    for (const row of [inn1, inn2]) {
+      expect(Array.isArray(row?.highlights)).toBe(true);
+      expect(row?.highlights).toHaveLength(3);
+      for (const h of row!.highlights) {
+        expect(typeof h.title).toBe('string');
+        expect(h.title.length).toBeGreaterThan(0);
+        expect(typeof h.detail).toBe('string');
+        expect(h.detail.length).toBeGreaterThan(0);
+        expect(Number.isInteger(h.seq)).toBe(true);
+        expect(h.ballLabel).toMatch(/^Ov \d+\.[1-6]( \((WD|NB)\))? · #\d+$/);
+      }
+    }
+
+    const matchSnap = await request(bundle.app).get(`/api/matches/${testMatchId}/balls`);
+    expect(matchSnap.status).toBe(200);
+    expect(matchSnap.body.match.innings1Highlights).toHaveLength(3);
+    expect(matchSnap.body.match.innings2Highlights).toHaveLength(3);
+  });
+
+  it('Bonus 1 Web Push: VAPID key, subscribe, wicket async push dispatch, 410 Gone auto-prune, and unsubscribe', async () => {
+    const vapidRes = await request(bundle.app).get('/api/push/vapid-public-key');
+    expect(vapidRes.status).toBe(200);
+    expect(vapidRes.body.enabled).toBe(true);
+    expect(typeof vapidRes.body.publicKey).toBe('string');
+    expect(vapidRes.body.publicKey.length).toBeGreaterThan(40);
+
+    const activeEndpoint = `https://push.example.test/sub-active-${testSuffix}`;
+    const staleEndpoint = `https://push.example.test/sub-stale-410-${testSuffix}`;
+
+    const badSub = await request(bundle.app)
+      .post('/api/push/subscribe')
+      .send({ endpoint: 'not-a-url', keys: { p256dh: 'short', auth: 'x' } });
+    expect(badSub.status).toBe(400);
+
+    const sub1 = await request(bundle.app)
+      .post('/api/push/subscribe')
+      .send({
+        endpoint: activeEndpoint,
+        keys: { p256dh: 'BTestPublicKeyActive1234567890abcdef', auth: 'AuthSecretActive123' },
+        matchId: testMatchId,
+      });
+    expect(sub1.status).toBe(201);
+
+    const sub2 = await request(bundle.app)
+      .post('/api/push/subscribe')
+      .send({
+        endpoint: staleEndpoint,
+        keys: { p256dh: 'BTestPublicKeyStale1234567890abcdef', auth: 'AuthSecretStale123' },
+        matchId: testMatchId,
+      });
+    expect(sub2.status).toBe(201);
+
+    const deliveredPayloads: Array<{ endpoint: string; payload: Record<string, unknown> }> = [];
+    setPushTransportForTests(async (sub, rawPayload) => {
+      if (sub.endpoint === staleEndpoint) {
+        const gone = new Error('Subscription expired (410 Gone)') as Error & { statusCode: number };
+        gone.statusCode = 410;
+        throw gone;
+      }
+      deliveredPayloads.push({
+        endpoint: sub.endpoint,
+        payload: JSON.parse(rawPayload) as Record<string, unknown>,
+      });
+    });
+
+    try {
+      // Simulate a wicket delivery on testMatchId (rolls cleanly into Cycle 2 Ball 1!)
+      const wicketSim = await request(bundle.app)
+        .post(`/api/matches/${testMatchId}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 0, isWicket: true, wicketType: 'bowled', batter: 'V. Kohli', bowler: 'M. Starc' });
+      expect(wicketSim.status).toBe(201);
+
+      // Wait briefly for non-blocking async push dispatch & 410 prune to complete
+      for (let i = 0; i < 20; i++) {
+        if (deliveredPayloads.length > 0) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await new Promise((r) => setTimeout(r, 250));
+
+      expect(deliveredPayloads).toHaveLength(1);
+      expect(deliveredPayloads[0]?.endpoint).toBe(activeEndpoint);
+      expect(deliveredPayloads[0]?.payload.title).toBe('WICKET! V. Kohli out');
+      expect(String(deliveredPayloads[0]?.payload.body)).toContain('bowled');
+      expect(String(deliveredPayloads[0]?.payload.tag)).toBe(
+        `wicket-${testMatchId}-${wicketSim.body.ball.seq}`
+      );
+      expect(String(deliveredPayloads[0]?.payload.url)).toContain(`matchId=${testMatchId}`);
+
+      // Verify stale 410 subscription was automatically pruned from Neon
+      const remaining = await db
+        .select()
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.matchId, testMatchId));
+      expect(remaining.some((s) => s.endpoint === staleEndpoint)).toBe(false);
+      expect(remaining.some((s) => s.endpoint === activeEndpoint)).toBe(true);
+
+      // Unsubscribe remaining active endpoint
+      const unsubRes = await request(bundle.app)
+        .delete('/api/push/unsubscribe')
+        .send({ endpoint: activeEndpoint });
+      expect(unsubRes.status).toBe(200);
+      expect(unsubRes.body.deleted).toBe(true);
+
+      const afterUnsub = await db
+        .select()
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.endpoint, activeEndpoint));
+      expect(afterUnsub).toHaveLength(0);
+    } finally {
+      setPushTransportForTests(null);
+      await db.delete(pushSubscriptions).where(eq(pushSubscriptions.matchId, testMatchId));
+    }
+  });
+
+  it('G2 Innings Summary: logs structured verificationErrors on rejected LLM draft and persists verified LLM 3-highlight recap on valid draft', async () => {
+    const matchBalls = await db
+      .select()
+      .from(balls)
+      .where(eq(balls.matchId, testMatchId));
+    const inn1Balls = matchBalls.filter((b) => b.cycle === 2 && b.innings === 1);
+    const seq1 = inn1Balls[0]!.seq;
+    const totalRuns = inn1Balls.reduce((sum, b) => sum + b.totalRuns, 0);
+    const totalWkts = inn1Balls.filter((b) => b.isWicket).length;
+
+    const mockServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/reject/chat/completions') {
+        res.end(
+          JSON.stringify({
+            model: 'mock-smart-reject',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: `Team posted 999/0 in 5.0 overs.`,
+                    highlights: [
+                      { title: 'Fake 1', detail: 'Hallucinated 999 runs.', seq: 999999 },
+                      { title: 'Fake 2', detail: 'Hallucinated wicket.', seq: 999998 },
+                      { title: 'Fake 3', detail: 'Hallucinated over.', seq: 999997 },
+                    ],
+                  }),
+                },
+              },
+            ],
+          })
+        );
+        return;
+      }
+
+      if (req.url === '/valid/chat/completions') {
+        res.end(
+          JSON.stringify({
+            model: 'mock-smart-valid',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: `India XI finished on ${totalRuns}/${totalWkts} in 0.1 overs and set a target of ${totalRuns + 1}.`,
+                    highlights: [
+                      { title: 'Opening Breakthrough', detail: `M. Starc bowled V. Kohli at ${totalRuns}/${totalWkts}.`, seq: seq1 },
+                      { title: 'Tight Start', detail: `Over 1 yielded ${totalRuns} runs with ${totalWkts} wicket.`, seq: seq1 },
+                      { title: 'Early Strike', detail: `India XI lost ${totalWkts} wicket on ball 1.`, seq: seq1 },
+                    ],
+                  }),
+                },
+              },
+            ],
+          })
+        );
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const mockPort = (mockServer.address() as { port: number }).port;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      // 1. Rejected draft logs structured warning with verificationErrors and falls back deterministically
+      const rejectedRes = await generateInningsSummaryAsync({
+        matchId: testMatchId,
+        cycle: 2,
+        innings: 1,
+        wsHub: bundle.wsHub,
+        llmOptions: {
+          overridePrimary: {
+            baseUrl: `http://127.0.0.1:${mockPort}/reject`,
+            apiKey: 'test-smart-key-123456',
+            model: 'mock-smart-reject',
+          },
+        },
+      });
+      expect(rejectedRes).not.toBeNull();
+      expect(rejectedRes?.source).toBe('deterministic');
+      expect(rejectedRes?.usedLlm).toBe(false);
+      expect(rejectedRes?.highlights).toHaveLength(3);
+      expect(rejectedRes?.verificationErrors?.length).toBeGreaterThan(0);
+
+      const fallbackWarn = warnSpy.mock.calls.find(
+        (call) => typeof call[0] === 'string' && call[0].includes('[ai] Innings summary fallback:')
+      );
+      expect(fallbackWarn).toBeTruthy();
+      const parsedWarn = JSON.parse(String(fallbackWarn?.[1] ?? '{}')) as Record<string, unknown>;
+      expect(parsedWarn.matchId).toBe(testMatchId);
+      expect(parsedWarn.reason).toBe('stage4_verification_failed');
+      expect(Array.isArray(parsedWarn.verificationErrors)).toBe(true);
+
+      // 2. Valid LLM 3-highlight draft passes Stage 4 with source='llm'
+      const validRes = await generateInningsSummaryAsync({
+        matchId: testMatchId,
+        cycle: 2,
+        innings: 1,
+        wsHub: bundle.wsHub,
+        llmOptions: {
+          overridePrimary: {
+            baseUrl: `http://127.0.0.1:${mockPort}/valid`,
+            apiKey: 'test-smart-key-123456',
+            model: 'mock-smart-valid',
+          },
+        },
+      });
+      expect(validRes).not.toBeNull();
+      expect(validRes?.source).toBe('llm');
+      expect(validRes?.usedLlm).toBe(true);
+      expect(validRes?.model).toBe('mock-smart-valid');
+      expect(validRes?.highlights).toHaveLength(3);
+      expect(validRes?.highlights[0]?.ballLabel).toMatch(/^Ov \d+\.[1-6]( \((WD|NB)\))? · #\d+$/);
+    } finally {
+      warnSpy.mockRestore();
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
   });
 });

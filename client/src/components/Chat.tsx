@@ -8,10 +8,18 @@ interface ChatProps {
   user: AuthUser | null;
   messages: ChatMessageItem[];
   loading: boolean;
+  isOffline?: boolean;
   onOpenAuth: () => void;
 }
 
-export function Chat({ matchId, user, messages, loading, onOpenAuth }: ChatProps) {
+export function Chat({
+  matchId,
+  user,
+  messages,
+  loading,
+  isOffline = false,
+  onOpenAuth,
+}: ChatProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
@@ -161,7 +169,11 @@ export function Chat({ matchId, user, messages, loading, onOpenAuth }: ChatProps
           </div>
         )}
 
-        {!user ? (
+        {isOffline ? (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            Requires internet connection — Live Fan Chat resumes automatically once back online.
+          </div>
+        ) : !user ? (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-400">
             <span>Read-only mode · Sign in to chat live</span>
             <button
@@ -175,18 +187,21 @@ export function Chat({ matchId, user, messages, loading, onOpenAuth }: ChatProps
         ) : (
           <form onSubmit={handleSubmit} className="flex items-center gap-2">
             <input
+              id="fan-chat-input"
+              name="chatMessage"
               type="text"
+              autoComplete="off"
               aria-label="Write a fan chat message"
               maxLength={300}
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="Cheer on the match (max 300 chars)..."
-              disabled={cooldown > 0}
+              disabled={cooldown > 0 || isOffline}
               className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={sending || cooldown > 0 || text.trim().length === 0}
+              disabled={sending || cooldown > 0 || isOffline || text.trim().length === 0}
               aria-label="Send chat message"
               className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >

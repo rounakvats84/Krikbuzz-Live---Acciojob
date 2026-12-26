@@ -1,4 +1,4 @@
-import type { BallRow, MatchRow } from '../db/schema.js';
+import type { BallRow, InningsHighlight, MatchRow } from '../db/schema.js';
 import {
   formatBallCitationLabel,
   formatBallCode,
@@ -711,6 +711,315 @@ export function buildDeterministicBallCommentary(ball: SerializedBall): string {
   return formatBallOutcomeSummary(ball);
 }
 
+export interface InningsSummaryLlmDraft {
+  summary: string;
+  highlights: Array<{
+    title: string;
+    detail: string;
+    seq: number;
+  }>;
+}
+
+export interface InningsSummaryVerificationResult {
+  ok: boolean;
+  errors: string[];
+  summary: string;
+  highlights: InningsHighlight[];
+}
+
+export function pluralize(count: number, singular: string, plural?: string): string {
+  return `${count} ${count === 1 ? singular : (plural ?? `${singular}s`)}`;
+}
+
+/**
+ * Checks whether a summary string explicitly states the exact innings score
+ * in standard cricket notation ("54/4", "54-4", "54 for 4", "54 runs for the loss of 4 wickets",
+ * or "54 all out" when wickets === 10).
+ */
+export function summaryMentionsExactScore(
+  summary: string,
+  runs: number,
+  wickets: number
+): boolean {
+  const slashOrDash = new RegExp(`(?<!\\d)${runs}\\s*[/-]\\s*${wickets}(?!\\d)`);
+  if (slashOrDash.test(summary)) return true;
+
+  const forWickets = new RegExp(
+    `(?<!\\d)${runs}\\s+(?:runs?\\s+)?for\\s+(?:the\\s+loss\\s+of\\s+)?${wickets}(?!\\d)`,
+    'i'
+  );
+  if (forWickets.test(summary)) return true;
+
+  if (wickets === 10) {
+    const allOut = new RegExp(`(?<!\\d)${runs}\\s+all\\s+out\\b`, 'i');
+    if (allOut.test(summary)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Deterministic 3-Highlight Synthesizer (Task 2):
+ * Always returns exactly 3 grounded highlights with real `seq` and canonical `Ov X.Y · #<seq>` labels.
+ */
+export function buildDeterministicInningsHighlights(
+  factSheet: MatchFactSheet,
+  innings: number
+): InningsHighlight[] {
+  const inn = factSheet.inningsStats.find((i) => i.innings === innings);
+  if (!inn || inn.allSeqs.length === 0) {
+    return [];
+  }
+
+  const fallbackSeq = inn.allSeqs[inn.allSeqs.length - 1]!;
+  const resolveFact = (seq: number) =>
+    factSheet.ballsBySeq.get(seq) ?? factSheet.ballsBySeq.get(fallbackSeq)!;
+
+  const usedSeqs = new Set<number>();
+  const pickSeq = (candidates: number[]): number => {
+    for (const c of candidates) {
+      if (factSheet.ballsBySeq.has(c) && !usedSeqs.has(c)) {
+        usedSeqs.add(c);
+        return c;
+      }
+    }
+    for (const c of candidates) {
+      if (factSheet.ballsBySeq.has(c)) {
+        return c;
+      }
+    }
+    return fallbackSeq;
+  };
+
+  // Highlight 1: Top Scorer / Batting Standout
+  const top = inn.topScorer;
+  const h1Seq = top
+    ? pickSeq([...[...top.boundarySeqs].reverse(), ...[...top.ballSeqs].reverse()])
+    : pickSeq([fallbackSeq]);
+  const h1Ball = resolveFact(h1Seq);
+  const h1: InningsHighlight = top
+    ? {
+        title: 'Top Scorer Spotlight',
+        detail: `${top.batter} scored ${pluralize(top.runs, 'run')} off ${pluralize(top.balls, 'ball')} (${pluralize(top.fours, 'four')}, ${pluralize(top.sixes, 'six', 'sixes')}).`,
+        seq: h1Ball.seq,
+        ballLabel: h1Ball.label,
+      }
+    : {
+        title: 'Innings Score Snapshot',
+        detail: `${inn.battingTeam} finished at ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs.`,
+        seq: h1Ball.seq,
+        ballLabel: h1Ball.label,
+      };
+
+  // Highlight 2: Key Wicket or Best Bowling Spell
+  let h2: InningsHighlight;
+  if (inn.wicketSeqs.length > 0) {
+    const wSeq = pickSeq(inn.wicketSeqs);
+    const wBall = resolveFact(wSeq);
+    const mode = (wBall.wicketType ?? 'out').replace(/_/g, ' ');
+    h2 = {
+      title: 'Key Breakthrough Wicket',
+      detail: `${wBall.bowler} dismissed ${wBall.batter} (${mode}) at ${wBall.scoreAfter.runs}/${wBall.scoreAfter.wickets}.`,
+      seq: wBall.seq,
+      ballLabel: wBall.label,
+    };
+  } else if (inn.bestBowler) {
+    const bw = inn.bestBowler;
+    const bwSeq = pickSeq([...bw.ballSeqs].reverse());
+    const bwBall = resolveFact(bwSeq);
+    h2 = {
+      title: 'Leading Bowling Spell',
+      detail: `${bw.bowler} returned ${bw.wickets}/${bw.runsConceded} in ${bw.oversDisplay} overs (economy ${bw.economy}).`,
+      seq: bwBall.seq,
+      ballLabel: bwBall.label,
+    };
+  } else {
+    const midSeq = pickSeq([inn.allSeqs[Math.floor(inn.allSeqs.length / 2)] ?? fallbackSeq]);
+    const midBall = resolveFact(midSeq);
+    h2 = {
+      title: 'Bowling Pressure',
+      detail: `${inn.bowlingTeam} conceded ${pluralize(inn.extrasTotal, 'extra')} across ${inn.oversDisplay} overs.`,
+      seq: midBall.seq,
+      ballLabel: midBall.label,
+    };
+  }
+
+  // Highlight 3: Chase-Clinching Ball (Innings 2 win) OR Highest-Scoring Over
+  const target = factSheet.match.target;
+  let h3: InningsHighlight;
+  if (innings === 2 && target !== null && inn.runs >= target) {
+    const finalBall = resolveFact(fallbackSeq);
+    const wktsLeft = Math.max(0, 10 - inn.wickets);
+    h3 = {
+      title: 'Match-Winning Finish',
+      detail: `${inn.battingTeam} reached ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs to chase ${target} by ${pluralize(wktsLeft, 'wicket')}.`,
+      seq: finalBall.seq,
+      ballLabel: finalBall.label,
+    };
+  } else {
+    const bestOver = [...inn.overs].sort((a, b) => b.runs - a.runs || a.over - b.over)[0];
+    if (bestOver) {
+      // Pick the biggest-run delivery in that over
+      const overBallFacts = bestOver.ballSeqs
+        .map((s) => factSheet.ballsBySeq.get(s))
+        .filter((b): b is BallCitationFact => Boolean(b))
+        .sort((a, b) => b.totalRuns - a.totalRuns || b.seq - a.seq);
+      const ovSeq = pickSeq(overBallFacts.map((b) => b.seq));
+      const ovBall = resolveFact(ovSeq);
+      h3 = {
+        title: `Biggest Over (Over ${bestOver.over})`,
+        detail: `Over ${bestOver.over} yielded ${pluralize(bestOver.runs, 'run')} (${pluralize(bestOver.wickets, 'wicket')}, ${pluralize(bestOver.extras, 'extra')}).`,
+        seq: ovBall.seq,
+        ballLabel: ovBall.label,
+      };
+    } else {
+      const endBall = resolveFact(fallbackSeq);
+      h3 = {
+        title: 'Innings Finale',
+        detail: `${inn.battingTeam} closed on ${inn.runs}/${inn.wickets} (${pluralize(inn.fours, 'four')}, ${pluralize(inn.sixes, 'six', 'sixes')}).`,
+        seq: endBall.seq,
+        ballLabel: endBall.label,
+      };
+    }
+  }
+
+  return [h1, h2, h3];
+}
+
+/**
+ * Stage 4 Deterministic Verifier for G2 Innings Summary + 3 Grounded Highlights:
+ * - Requires exact 3 highlights
+ * - Verifies every highlight `seq` belongs strictly to that innings
+ * - Reconciles every standalone number in summary + highlight titles/details against factSheet.allowedNumbers
+ * - Enforces Innings 1 (target set) vs Innings 2 (match result) cricket semantics
+ * - Attaches canonical backend `Ov X.Y · #<seq>` ballLabel to each highlight
+ */
+export function verifyInningsSummaryDraft(
+  draft: InningsSummaryLlmDraft,
+  factSheet: MatchFactSheet,
+  innings: number
+): InningsSummaryVerificationResult {
+  const errors: string[] = [];
+  const inn = factSheet.inningsStats.find((i) => i.innings === innings);
+  if (!inn) {
+    return {
+      ok: false,
+      errors: [`Innings ${innings} stats not found in fact sheet`],
+      summary: '',
+      highlights: [],
+    };
+  }
+
+  if (!draft || typeof draft !== 'object') {
+    return { ok: false, errors: ['Draft is not a valid JSON object'], summary: '', highlights: [] };
+  }
+
+  const summary = typeof draft.summary === 'string' ? draft.summary.trim() : '';
+  if (summary.length < 12) {
+    errors.push('Summary text is empty or too short');
+  }
+
+  const scoreToken = `${inn.runs}/${inn.wickets}`;
+  if (summary && !summaryMentionsExactScore(summary, inn.runs, inn.wickets)) {
+    errors.push(`Summary missing exact innings score "${scoreToken}"`);
+  }
+
+  if (
+    innings === 1 &&
+    /\b(fell\s+(just\s+)?short|falling\s+(just\s+)?short|chasing\s+a\s+target)\b/i.test(summary)
+  ) {
+    errors.push('Innings 1 summary erroneously claimed the batting side was chasing a target');
+  }
+
+  const target = factSheet.match.target;
+  if (
+    innings === 2 &&
+    target !== null &&
+    inn.runs >= target &&
+    /\bwon\s+by\s+\d+\s+runs?\b/i.test(summary)
+  ) {
+    errors.push('Innings 2 successful chase summary reported winning margin in runs instead of wickets');
+  }
+
+  if (!Array.isArray(draft.highlights) || draft.highlights.length !== 3) {
+    errors.push(
+      `Expected exactly 3 highlights, got ${Array.isArray(draft.highlights) ? draft.highlights.length : 'non-array'}`
+    );
+    return { ok: false, errors, summary, highlights: [] };
+  }
+
+  const inningsSeqSet = new Set(inn.allSeqs);
+  const verifiedHighlights: InningsHighlight[] = [];
+  const textToCheckForNumbers: string[] = [summary];
+
+  for (let idx = 0; idx < draft.highlights.length; idx++) {
+    const h = draft.highlights[idx];
+    if (!h || typeof h !== 'object') {
+      errors.push(`Highlight #${idx + 1} is malformed`);
+      continue;
+    }
+    const title = typeof h.title === 'string' ? h.title.trim() : '';
+    const detail = typeof h.detail === 'string' ? h.detail.trim() : '';
+    const seq = typeof h.seq === 'number' && Number.isInteger(h.seq) ? h.seq : -1;
+
+    if (!title || title.length > 90) {
+      errors.push(`Highlight #${idx + 1} has invalid title`);
+    }
+    if (!detail || detail.length > 260) {
+      errors.push(`Highlight #${idx + 1} has invalid detail`);
+    }
+    if (!inningsSeqSet.has(seq)) {
+      errors.push(`Highlight #${idx + 1} cites invalid/out-of-innings seq ${seq}`);
+      continue;
+    }
+
+    const ballFact = factSheet.ballsBySeq.get(seq)!;
+    textToCheckForNumbers.push(title, detail);
+    verifiedHighlights.push({
+      title,
+      detail,
+      seq,
+      ballLabel: ballFact.label,
+    });
+  }
+
+  // Reconcile every standalone number across summary + all 3 highlights
+  const unverifiedNumbers: string[] = [];
+  for (const chunk of textToCheckForNumbers) {
+    for (const numStr of extractNumbersFromText(chunk)) {
+      const normalized = numStr.includes('.') ? String(Number(numStr)) : numStr;
+      // Also allow 10 - wickets (wickets remaining) and target - 1 - runs (run win margin)
+      const wktsMargin = String(Math.max(0, 10 - inn.wickets));
+      const runMargin =
+        target !== null ? String(Math.max(0, target - 1 - inn.runs)) : null;
+      const inn1Target = String(inn.runs + 1);
+      const isAllowed =
+        factSheet.allowedNumbers.has(numStr) ||
+        factSheet.allowedNumbers.has(normalized) ||
+        numStr === wktsMargin ||
+        numStr === inn1Target ||
+        (runMargin !== null && numStr === runMargin);
+
+      if (!isAllowed && !unverifiedNumbers.includes(numStr)) {
+        unverifiedNumbers.push(numStr);
+      }
+    }
+  }
+
+  if (unverifiedNumbers.length > 0) {
+    errors.push(
+      `Numeric drift in innings summary/highlights — unverified numbers: [${unverifiedNumbers.join(', ')}]`
+    );
+  }
+
+  return {
+    ok: errors.length === 0 && verifiedHighlights.length === 3,
+    errors,
+    summary,
+    highlights: errors.length === 0 ? verifiedHighlights : [],
+  };
+}
+
 export function buildDeterministicInningsSummary(
   factSheet: MatchFactSheet,
   innings: number
@@ -721,7 +1030,7 @@ export function buildDeterministicInningsSummary(
   }
 
   const topPart = inn.topScorer
-    ? ` Top scorer: ${inn.topScorer.batter} (${inn.topScorer.runs} off ${inn.topScorer.balls} balls).`
+    ? ` Top scorer: ${inn.topScorer.batter} (${inn.topScorer.runs} off ${pluralize(inn.topScorer.balls, 'ball')}).`
     : '';
   const bowlPart = inn.bestBowler
     ? ` Best bowler: ${inn.bestBowler.bowler} (${inn.bestBowler.wickets}/${inn.bestBowler.runsConceded}).`
@@ -729,7 +1038,7 @@ export function buildDeterministicInningsSummary(
 
   if (innings === 1) {
     const target = inn.runs + 1;
-    return `${inn.battingTeam} posted ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs (${inn.fours} fours, ${inn.sixes} sixes).${topPart}${bowlPart} ${inn.bowlingTeam} need ${target} to win.`;
+    return `${inn.battingTeam} posted ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs (${pluralize(inn.fours, 'four')}, ${pluralize(inn.sixes, 'six', 'sixes')}).${topPart}${bowlPart} ${inn.bowlingTeam} need ${target} to win.`;
   }
 
   const target = factSheet.match.target;
@@ -737,14 +1046,14 @@ export function buildDeterministicInningsSummary(
   if (target !== null) {
     if (inn.runs >= target) {
       const wicketsLeft = Math.max(0, 10 - inn.wickets);
-      outcome = ` ${inn.battingTeam} chased down ${target} to win by ${wicketsLeft} wicket${wicketsLeft === 1 ? '' : 's'}!`;
+      outcome = ` ${inn.battingTeam} chased down ${target} to win by ${pluralize(wicketsLeft, 'wicket')}!`;
     } else if (inn.runs === target - 1) {
       outcome = ' Match ended in a thrilling tie!';
     } else {
       const margin = target - 1 - inn.runs;
-      outcome = ` ${inn.bowlingTeam} defended ${target - 1} to win by ${margin} run${margin === 1 ? '' : 's'}!`;
+      outcome = ` ${inn.bowlingTeam} defended ${target - 1} to win by ${pluralize(margin, 'run')}!`;
     }
   }
 
-  return `${inn.battingTeam} finished on ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs (${inn.fours} fours, ${inn.sixes} sixes).${topPart}${bowlPart}${outcome}`;
+  return `${inn.battingTeam} finished on ${inn.runs}/${inn.wickets} in ${inn.oversDisplay} overs (${pluralize(inn.fours, 'four')}, ${pluralize(inn.sixes, 'six', 'sixes')}).${topPart}${bowlPart}${outcome}`;
 }

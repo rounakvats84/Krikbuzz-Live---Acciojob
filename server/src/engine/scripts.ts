@@ -352,37 +352,209 @@ export const MATCH_SCRIPTS: MatchScript[] = [
   },
 ];
 
+export interface MatchLineups {
+  teamABatters: string[];
+  teamABowlers: string[];
+  teamBBatters: string[];
+  teamBBowlers: string[];
+}
+
+export const SECONDARY_MATCH_LINEUPS: Record<string, MatchLineups> = {
+  'ind-aus-t20': {
+    teamABatters: [
+      'R. Sharma',
+      'Y. Jaiswal',
+      'V. Kohli',
+      'S. Yadav',
+      'R. Pant',
+      'H. Pandya',
+      'R. Jadeja',
+      'A. Patel',
+      'K. Yadav',
+      'J. Bumrah',
+      'A. Singh',
+    ],
+    teamABowlers: ['J. Bumrah', 'A. Singh', 'H. Pandya', 'A. Patel', 'K. Yadav'],
+    teamBBatters: [
+      'T. Head',
+      'M. Marsh',
+      'D. Warner',
+      'G. Maxwell',
+      'M. Stoinis',
+      'T. David',
+      'M. Wade',
+      'P. Cummins',
+      'M. Starc',
+      'A. Zampa',
+      'J. Hazlewood',
+    ],
+    teamBBowlers: ['M. Starc', 'J. Hazlewood', 'P. Cummins', 'A. Zampa', 'M. Stoinis'],
+  },
+};
+
+export interface PriorInningsBall {
+  isLegal: boolean;
+  legalBallNumber: number;
+  runsOffBat: number;
+  extrasRuns: number;
+  extrasType: string | null;
+  isWicket: boolean;
+  batter?: string | null;
+}
+
+export interface BattingOrderState {
+  strikerIndex: number;
+  nonStrikerIndex: number;
+  nextBatterIndex: number;
+  dismissedIndices: Set<number>;
+}
+
+/**
+ * Computes authentic cricket batting state `(strikerIndex, nonStrikerIndex, nextBatterIndex)`
+ * from prior deliveries in the same innings:
+ * - Starts at (0, 1, 2)
+ * - Rotates strike on odd runs ran between wickets (1, 3, etc.)
+ * - Rotates strike at the end of every completed legal over (legalBallNumber === 6)
+ * - Replaces any dismissed batter sequentially with `lineup[nextBatterIndex++]` — NEVER wraps via modulo
+ */
+export function computeBattingOrderState(
+  batters: string[],
+  priorBalls: PriorInningsBall[]
+): BattingOrderState {
+  let strikerIndex = 0;
+  let nonStrikerIndex = batters.length > 1 ? 1 : 0;
+  let nextBatterIndex = batters.length > 2 ? 2 : batters.length;
+  const dismissedIndices = new Set<number>();
+
+  for (const ball of priorBalls) {
+    // 1. Handle dismissal first: replace the dismissed batter with nextBatterIndex
+    if (ball.isWicket) {
+      const dismissedSlot: 'striker' | 'nonStriker' =
+        ball.batter &&
+        batters[nonStrikerIndex] === ball.batter &&
+        batters[strikerIndex] !== ball.batter
+          ? 'nonStriker'
+          : 'striker';
+
+      const dismissedIdx = dismissedSlot === 'striker' ? strikerIndex : nonStrikerIndex;
+      dismissedIndices.add(dismissedIdx);
+
+      // Find next undismissed batter in strict batting order (never recycle dismissed batters)
+      while (nextBatterIndex < batters.length && dismissedIndices.has(nextBatterIndex)) {
+        nextBatterIndex += 1;
+      }
+
+      if (nextBatterIndex < batters.length) {
+        if (dismissedSlot === 'striker') {
+          strikerIndex = nextBatterIndex;
+        } else {
+          nonStrikerIndex = nextBatterIndex;
+        }
+        nextBatterIndex += 1;
+      }
+    }
+
+    // 2. Strike rotation on odd runs run between wickets
+    let runsRan = ball.runsOffBat;
+    if (ball.extrasType === 'wide') {
+      runsRan = Math.max(0, ball.extrasRuns - 1);
+    } else if (ball.extrasType === 'bye' || ball.extrasType === 'leg_bye') {
+      runsRan = ball.extrasRuns;
+    }
+
+    if (runsRan % 2 === 1) {
+      const tmp = strikerIndex;
+      strikerIndex = nonStrikerIndex;
+      nonStrikerIndex = tmp;
+    }
+
+    // 3. End-of-over strike rotation after the 6th legal delivery
+    if (ball.isLegal && ball.legalBallNumber === 6) {
+      const tmp = strikerIndex;
+      strikerIndex = nonStrikerIndex;
+      nonStrikerIndex = tmp;
+    }
+  }
+
+  return {
+    strikerIndex,
+    nonStrikerIndex,
+    nextBatterIndex,
+    dismissedIndices,
+  };
+}
+
 export function getScriptForCycle(cycle: number): MatchScript {
   const idx = Math.abs(cycle - 1) % MATCH_SCRIPTS.length;
   return MATCH_SCRIPTS[idx]!;
 }
 
+export function getLineupsForMatch(matchId: string, cycle: number): MatchLineups {
+  const dedicated = SECONDARY_MATCH_LINEUPS[matchId];
+  if (dedicated) return dedicated;
+  return getScriptForCycle(cycle);
+}
+
 export function getNextScriptedDelivery(params: {
+  matchId?: string;
   cycle: number;
   innings: number;
   currentOver: number;
   wickets: number;
   deliveryIndexInInnings: number;
+  priorInningsBalls?: PriorInningsBall[];
 }): ScriptedDelivery {
   const script = getScriptForCycle(params.cycle);
+  const lineups = params.matchId
+    ? getLineupsForMatch(params.matchId, params.cycle)
+    : script;
   const deliveries = params.innings === 1 ? script.innings1 : script.innings2;
-  const batters = params.innings === 1 ? script.teamABatters : script.teamBBatters;
-  const bowlers = params.innings === 1 ? script.teamBBowlers : script.teamABowlers;
+  const batters = params.innings === 1 ? lineups.teamABatters : lineups.teamBBatters;
+  const bowlers = params.innings === 1 ? lineups.teamBBowlers : lineups.teamABowlers;
 
   const template = deliveries[params.deliveryIndexInInnings] ?? {
     runs: [0, 1, 2, 4, 1, 6][params.deliveryIndexInInnings % 6]!,
   };
 
-  // Pick realistic striker (rotates between active pair based on deliveryIndex + wickets)
-  const strikerIndex = Math.min(
-    batters.length - 1,
-    params.wickets + (params.deliveryIndexInInnings % 2)
-  );
+  let priorBalls = params.priorInningsBalls;
+  if (!priorBalls) {
+    // Reconstruct deterministic prior balls from the script up to deliveryIndexInInnings
+    priorBalls = [];
+    let legalCount = 0;
+    for (let i = 0; i < params.deliveryIndexInInnings; i++) {
+      const d = deliveries[i] ?? { runs: [0, 1, 2, 4, 1, 6][i % 6]! };
+      const extrasType = d.extrasType ?? null;
+      const isLegal = extrasType !== 'wide' && extrasType !== 'no_ball';
+      if (isLegal) {
+        legalCount = (legalCount % 6) + 1;
+      }
+      const runs = d.runs ?? 0;
+      const runsOffBat =
+        extrasType === 'wide' || extrasType === 'bye' || extrasType === 'leg_bye' ? 0 : runs;
+      const extrasRuns =
+        extrasType === 'wide' || extrasType === 'no_ball'
+          ? 1 + (extrasType === 'wide' ? runs : 0)
+          : extrasType === 'bye' || extrasType === 'leg_bye'
+            ? Math.max(1, runs)
+            : 0;
+
+      priorBalls.push({
+        isLegal,
+        legalBallNumber: isLegal ? legalCount : legalCount % 6,
+        runsOffBat,
+        extrasRuns,
+        extrasType,
+        isWicket: Boolean(d.isWicket),
+      });
+    }
+  }
+
+  const battingState = computeBattingOrderState(batters, priorBalls);
   const bowlerIndex = Math.max(0, (params.currentOver - 1) % bowlers.length);
 
   return {
     ...template,
-    batter: batters[strikerIndex] ?? batters[0]!,
+    batter: batters[battingState.strikerIndex] ?? batters[0]!,
     bowler: bowlers[bowlerIndex] ?? bowlers[0]!,
   };
 }

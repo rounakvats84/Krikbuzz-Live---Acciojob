@@ -9,6 +9,9 @@ import type {
   PredictionBucket,
   PredictionItem,
 } from '../types';
+import { deriveWsBaseUrl } from '../utils/wsUrl';
+
+export { deriveWsBaseUrl };
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
 
@@ -17,10 +20,7 @@ export function getApiBaseUrl(): string {
 }
 
 export function getWsBaseUrl(): string {
-  if (API_BASE_URL.startsWith('https://')) {
-    return API_BASE_URL.replace(/^https:\/\//, 'wss://');
-  }
-  return API_BASE_URL.replace(/^http:\/\//, 'ws://');
+  return deriveWsBaseUrl(API_BASE_URL);
 }
 
 // Memory + safe localStorage auth persistence (incognito-safe, zero cookies)
@@ -225,5 +225,26 @@ export const api = {
       `/api/matches/${encodeURIComponent(matchId)}/simulate`,
       { method: 'POST', body: payload, auth: true }
     );
+  },
+
+  getVapidPublicKey() {
+    return requestJson<{ publicKey: string; enabled: boolean }>('/api/push/vapid-public-key');
+  },
+
+  subscribePush(payload: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    matchId?: string;
+  }) {
+    return requestJson<{
+      subscription: { id: string; endpoint: string; matchId: string; createdAt: string };
+    }>('/api/push/subscribe', { method: 'POST', body: payload });
+  },
+
+  unsubscribePush(endpoint: string) {
+    return requestJson<{ deleted: boolean }>('/api/push/unsubscribe', {
+      method: 'DELETE',
+      body: { endpoint },
+    });
   },
 };

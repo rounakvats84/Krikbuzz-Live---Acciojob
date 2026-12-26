@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, LogIn, LogOut, Radio, RefreshCw, Shield, User } from 'lucide-react';
+import {
+  AlertTriangle,
+  Download,
+  LogIn,
+  LogOut,
+  Radio,
+  RefreshCw,
+  Shield,
+  User,
+  WifiOff,
+} from 'lucide-react';
 import {
   api,
   clearAuthSession,
+  getApiBaseUrl,
   getStoredToken,
   getStoredUser,
   saveAuthSession,
@@ -16,6 +27,7 @@ import { Chat } from './components/Chat';
 import { Leaderboard } from './components/Leaderboard';
 import { Predictions } from './components/Predictions';
 import { Scoreboard } from './components/Scoreboard';
+import { WicketAlertsButton } from './components/WicketAlertsButton';
 import type {
   AuthUser,
   BallItem,
@@ -26,11 +38,50 @@ import type {
   PredictionItem,
   WsFrame,
 } from './types';
+import { formatBallCode } from './utils/ballLabel';
+import { loadOfflineSnapshot, saveOfflineSnapshot } from './utils/offlineCache';
 
 interface ToastBanner {
   id: number;
   text: string;
-  tone: 'emerald' | 'amber';
+  tone: 'emerald' | 'amber' | 'rose';
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+function playSubtleWicketChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.3);
+  } catch {
+    // Ignore autoplay restriction cleanly
+  }
+}
+
+function getInitialMatchIdFromUrl(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('matchId')?.trim() || 'demo';
+  } catch {
+    return 'demo';
+  }
 }
 
 export default function App() {
@@ -39,8 +90,8 @@ export default function App() {
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
+  const [selectedMatchId, setSelectedMatchId] = useState<string>(getInitialMatchIdFromUrl);
   const [matches, setMatches] = useState<MatchItem[]>([]);
-  const [selectedMatchId, setSelectedMatchId] = useState<string>('demo');
   const [activeMatch, setActiveMatch] = useState<MatchItem | null>(null);
   const [balls, setBalls] = useState<BallItem[]>([]);
   const [predictions, setPredictions] = useState<PredictionItem[]>([]);
@@ -51,25 +102,93 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
-  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
-  const [toast, setToast] = useState<ToastBanner | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [lastSyncedMeta, setLastSyncedMeta] = useState<{
+    ballCode: string | null;
+    at: string | null;
+  }>({ ballCode: null, at: null });
 
-  // Refs for race-free WebSocket sequence & cycle guards
+  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(() => {
+    try {
+      const seqParam = new URLSearchParams(window.location.search).get('seq');
+      const parsed = seqParam ? Number.parseInt(seqParam, 10) : NaN;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const [toast, setToast] = useState<ToastBanner | null>(null);
+  const [inTabAlertsEnabled, setInTabAlertsEnabled] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  // Refs for race-free WebSocket sequence, cycle, and live state guards
   const lastSeqRef = useRef<number>(0);
+  const liveWsSeqRef = useRef<number>(0);
   const activeCycleRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
   const activeMatchRef = useRef<MatchItem | null>(null);
+  const inTabAlertsRef = useRef<boolean>(false);
   activeMatchRef.current = activeMatch;
+  inTabAlertsRef.current = inTabAlertsEnabled;
 
-  const showToast = useCallback((text: string, tone: 'emerald' | 'amber' = 'emerald') => {
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setToast({ id: Date.now(), text, tone });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 4500);
+  const showToast = useCallback(
+    (text: string, tone: 'emerald' | 'amber' | 'rose' = 'emerald') => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: Date.now(), text, tone });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 4500);
+    },
+    []
+  );
+
+  // Track reactive browser offline/online state
+  useEffect(() => {
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => setIsOffline(false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  // Capture PWA beforeinstallprompt event
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  // Handle Service Worker notification click deep-link messages
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'NOTIFICATION_CLICK' && typeof event.data.url === 'string') {
+        try {
+          const url = new URL(event.data.url, window.location.origin);
+          const mId = url.searchParams.get('matchId');
+          const seqVal = Number.parseInt(url.searchParams.get('seq') ?? '', 10);
+          if (mId) setSelectedMatchId(mId);
+          if (Number.isFinite(seqVal) && seqVal > 0) {
+            setHighlightedSeq(seqVal);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
   const refreshPredictions = useCallback(async (matchId: string) => {
@@ -81,7 +200,7 @@ export default function App() {
       const res = await api.getPredictions(matchId);
       setPredictions(res.predictions);
     } catch {
-      // Ignore if unauthenticated
+      // Ignore if unauthenticated or offline
     }
   }, []);
 
@@ -95,17 +214,59 @@ export default function App() {
     }
   }, []);
 
+  const hydrateFromOfflineSnapshot = useCallback((matchId: string): boolean => {
+    const snap = loadOfflineSnapshot(matchId);
+    if (!snap || snap.match.id !== matchId) return false;
+
+    const cleanBalls = snap.balls.filter((b) => b.matchId === matchId);
+    const maxBallSeq =
+      cleanBalls.length > 0 ? cleanBalls[cleanBalls.length - 1]!.seq : snap.match.lastSeq;
+    const safeLastSeq = Math.min(snap.lastSeq, Math.max(maxBallSeq, snap.match.lastSeq));
+
+    setActiveMatch(snap.match);
+    setMatches(snap.matches);
+    setBalls(cleanBalls);
+    setLeaderboard(snap.leaderboard);
+    setAllTimeLeaderboard(snap.allTimeLeaderboard);
+    activeCycleRef.current = snap.match.cycle;
+    lastSeqRef.current = safeLastSeq;
+    setLastSyncedMeta({
+      ballCode: snap.lastBallCode ?? snap.match.oversDisplay,
+      at: snap.lastSyncedAt,
+    });
+    setLoading(false);
+    return true;
+  }, []);
+
   const loadMatchSnapshot = useCallback(
     async (matchId: string, opts: { showSpinner?: boolean } = {}) => {
-      if (opts.showSpinner) {
+      // Immediately render cached offline snapshot if available (zero blank screen on offline reload!)
+      const hasCached = hydrateFromOfflineSnapshot(matchId);
+      if (opts.showSpinner && !hasCached) {
         setLoading(true);
       }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsOffline(true);
+        setLoading(false);
+        return hasCached;
+      }
+
+      // Probe uncached /api/health to detect true network-offline reloads even when
+      // Service Worker serves cached /api/matches* responses or navigator.onLine stays true.
+      const healthProbePromise = fetch(`${getApiBaseUrl()}/api/health`, {
+        cache: 'no-store',
+      })
+        .then((r) => r.ok)
+        .catch(() => false);
+
       try {
-        const [matchListRes, ballsRes, lbRes, chatRes] = await Promise.all([
+        const [matchListRes, ballsRes, lbRes, chatRes, isReachable] = await Promise.all([
           api.listMatches(),
           api.getMatchBalls(matchId, 0),
           api.getLeaderboard(matchId),
           api.getChat(matchId),
+          healthProbePromise,
         ]);
 
         setLoadError(null);
@@ -117,41 +278,76 @@ export default function App() {
           ballsRes.balls.length > 0
             ? ballsRes.balls[ballsRes.balls.length - 1]!.seq
             : ballsRes.lastSeq;
-        lastSeqRef.current = Math.max(lastSeqRef.current, maxSeq);
+        const authoritativeSeq = Math.max(maxSeq, liveWsSeqRef.current);
+        lastSeqRef.current = authoritativeSeq;
 
         setLeaderboard(lbRes.entries);
         setAllTimeLeaderboard(lbRes.allTimeEntries);
         setChatMessages(chatRes.messages);
 
-        if (getStoredToken()) {
-          await refreshPredictions(matchId);
+        if (!isReachable) {
+          setIsOffline(true);
+        } else {
+          setIsOffline(false);
+          const saved = saveOfflineSnapshot(matchId, {
+            match: ballsRes.match,
+            matches: matchListRes.matches,
+            balls: ballsRes.balls,
+            leaderboard: lbRes.entries,
+            allTimeLeaderboard: lbRes.allTimeEntries,
+            lastSeq: authoritativeSeq,
+          });
+          setLastSyncedMeta({ ballCode: saved.lastBallCode, at: saved.lastSyncedAt });
+
+          if (getStoredToken()) {
+            await refreshPredictions(matchId);
+          }
         }
         return true;
       } catch (err) {
         console.error('[app] Initial load failed:', err);
-        setLoadError(
-          'Unable to reach the Krikbuzz Live backend (http://localhost:4000). Retrying automatically...'
-        );
+        if (hasCached) {
+          setIsOffline(true);
+        } else {
+          setLoadError(
+            'Unable to reach the Krikbuzz Live backend (http://localhost:4000). Retrying automatically...'
+          );
+        }
         return false;
       } finally {
         setLoading(false);
       }
     },
-    [refreshPredictions]
+    [hydrateFromOfflineSnapshot, refreshPredictions]
   );
 
-  // Load initial match list & active match snapshot (zero-login instant view)
+  // Load initial match list & active match snapshot (zero-login instant view + offline snapshot fallback)
   useEffect(() => {
     lastSeqRef.current = 0;
+    liveWsSeqRef.current = 0;
     activeCycleRef.current = 0;
     setActiveMatch(null);
     setBalls([]);
     setChatMessages([]);
-    setHighlightedSeq(null);
     setLoadError(null);
 
     void loadMatchSnapshot(selectedMatchId, { showSpinner: true });
   }, [selectedMatchId, loadMatchSnapshot]);
+
+  // Persist compact offline snapshot whenever live match/balls/leaderboard advance
+  useEffect(() => {
+    if (!activeMatch || activeMatch.id !== selectedMatchId || isOffline) return;
+    const matchingBalls = balls.filter((b) => b.matchId === selectedMatchId);
+    const saved = saveOfflineSnapshot(selectedMatchId, {
+      match: activeMatch,
+      matches,
+      balls: matchingBalls,
+      leaderboard,
+      allTimeLeaderboard,
+      lastSeq: lastSeqRef.current,
+    });
+    setLastSyncedMeta({ ballCode: saved.lastBallCode, at: saved.lastSyncedAt });
+  }, [activeMatch, matches, balls, leaderboard, allTimeLeaderboard, selectedMatchId, isOffline]);
 
   // Auto-retry initial load every 3s if backend/network was unreachable, and immediately on 'online'
   useEffect(() => {
@@ -176,12 +372,12 @@ export default function App() {
 
   // Reload predictions when auth user changes
   useEffect(() => {
-    if (user) {
+    if (user && !isOffline) {
       void refreshPredictions(selectedMatchId);
-    } else {
+    } else if (!user) {
       setPredictions([]);
     }
-  }, [user, selectedMatchId, refreshPredictions]);
+  }, [user, selectedMatchId, isOffline, refreshPredictions]);
 
   // Connect raw WebSocket manager with catch-up replay + rollover guards
   useEffect(() => {
@@ -190,7 +386,7 @@ export default function App() {
       getLastSeq: () => lastSeqRef.current,
       onStatusChange: setConnectionStatus,
       onConnected: () => {
-        // If initial HTTP load failed while offline, hydrate full match list/chat/leaderboard immediately
+        setIsOffline(false);
         if (!activeMatchRef.current) {
           void loadMatchSnapshot(selectedMatchId, { showSpinner: false });
         }
@@ -201,7 +397,7 @@ export default function App() {
           'emerald'
         );
       },
-      onFrame: (frame: WsFrame) => {
+      onFrame: (frame: WsFrame, meta) => {
         if (frame.matchId !== selectedMatchId) return;
 
         switch (frame.type) {
@@ -241,12 +437,24 @@ export default function App() {
             const rolledOver = prevCycle > 0 && frame.ball.cycle !== prevCycle;
 
             lastSeqRef.current = frame.ball.seq;
+            liveWsSeqRef.current = frame.ball.seq;
             activeCycleRef.current = frame.ball.cycle;
 
             setActiveMatch(frame.match);
             setMatches((prev) =>
               prev.map((m) => (m.id === frame.match.id ? frame.match : m))
             );
+
+            // In-Tab Wicket Alert Fallback (Bonus 1)
+            if (frame.ball.isWicket && inTabAlertsRef.current && !meta.isReconnectReplay) {
+              const code = formatBallCode(frame.ball);
+              const mode = (frame.ball.wicketType ?? 'out').replace(/_/g, ' ');
+              showToast(
+                `WICKET! ${frame.ball.batter} ${mode} (${frame.ball.scoreAfter.runs}/${frame.ball.scoreAfter.wickets}, Ov ${code})`,
+                'rose'
+              );
+              playSubtleWicketChime();
+            }
 
             if (rolledOver) {
               showToast('Previous match finished · New match started', 'amber');
@@ -292,9 +500,24 @@ export default function App() {
             setActiveMatch((prev) => {
               if (!prev || prev.cycle !== frame.cycle) return prev;
               return frame.innings === 1
-                ? { ...prev, innings1Summary: frame.summary }
-                : { ...prev, innings2Summary: frame.summary };
+                ? {
+                    ...prev,
+                    innings1Summary: frame.summary,
+                    innings1Highlights: frame.highlights ?? prev.innings1Highlights ?? null,
+                  }
+                : {
+                    ...prev,
+                    innings2Summary: frame.summary,
+                    innings2Highlights: frame.highlights ?? prev.innings2Highlights ?? null,
+                  };
             });
+            break;
+          }
+
+          case 'error': {
+            if (frame.retryable) {
+              setConnectionStatus('reconnecting');
+            }
             break;
           }
         }
@@ -327,7 +550,24 @@ export default function App() {
     }, 10);
   }
 
+  async function handleInstallApp() {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      showToast('Krikbuzz Live installed!', 'emerald');
+    }
+    setInstallPrompt(null);
+  }
+
   const latestBall = balls.length > 0 ? balls[balls.length - 1]! : null;
+  const formattedSyncTime = lastSyncedMeta.at
+    ? new Date(lastSyncedMeta.at).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -368,11 +608,34 @@ export default function App() {
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {m.id === 'demo' ? 'Live Demo' : m.teamA.split(' ')[0] + ' vs ' + m.teamB.split(' ')[0]}
+                    {m.id === 'demo'
+                      ? 'Live Demo'
+                      : m.teamA.split(' ')[0] + ' vs ' + m.teamB.split(' ')[0]}
                   </button>
                 ))}
               </div>
             )}
+
+            {/* Bonus 2: PWA Install App Button (appears when beforeinstallprompt fires) */}
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={() => void handleInstallApp()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Install App
+              </button>
+            )}
+
+            {/* Bonus 1: Wicket Push Alerts Toggle */}
+            <WicketAlertsButton
+              matchId={selectedMatchId}
+              isOffline={isOffline}
+              inTabAlertsEnabled={inTabAlertsEnabled}
+              onToggleInTabAlerts={setInTabAlertsEnabled}
+              onNotice={showToast}
+            />
 
             {/* Auth Controls */}
             {user ? (
@@ -412,7 +675,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Auto-Dismissing Live Sync / Rollover Toast */}
+      {/* Auto-Dismissing Live Sync / Rollover / Wicket Alert Toast */}
       {toast && (
         <div
           key={toast.id}
@@ -424,7 +687,9 @@ export default function App() {
             className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
               toast.tone === 'emerald'
                 ? 'border-emerald-400/50 bg-emerald-950/90 text-emerald-200'
-                : 'border-amber-400/50 bg-amber-950/90 text-amber-200'
+                : toast.tone === 'rose'
+                  ? 'border-rose-400/60 bg-rose-950/95 text-rose-200'
+                  : 'border-amber-400/50 bg-amber-950/90 text-amber-200'
             }`}
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -435,7 +700,29 @@ export default function App() {
 
       {/* Main Responsive Content Grid */}
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-5">
-        {loadError && !activeMatch && (
+        {/* Bonus 2: Persistent Offline PWA Cached Scorecard Banner */}
+        {isOffline && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/50 bg-amber-500/15 px-4 py-3 text-xs font-medium text-amber-100"
+          >
+            <div className="flex items-center gap-2">
+              <WifiOff className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>
+                <strong>Offline Mode</strong> · Showing cached scorecard
+                {lastSyncedMeta.ballCode
+                  ? ` (Last synced at Ov ${lastSyncedMeta.ballCode}${formattedSyncTime ? ` · ${formattedSyncTime}` : ''})`
+                  : ''}
+              </span>
+            </div>
+            <span className="text-[11px] text-amber-200/80">
+              Live actions resume automatically when online
+            </span>
+          </div>
+        )}
+
+        {loadError && !activeMatch && !isOffline && (
           <div
             role="alert"
             className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
@@ -458,22 +745,28 @@ export default function App() {
         <Scoreboard
           match={activeMatch}
           latestBall={latestBall}
-          connectionStatus={connectionStatus}
+          connectionStatus={isOffline ? 'reconnecting' : connectionStatus}
           loading={loading}
+          onCitationClick={handleCitationClick}
         />
 
         {user?.role === 'admin' && (
           <AdminPanel
             matches={matches}
             activeMatchId={selectedMatchId}
+            isOffline={isOffline}
             onSelectMatch={(id) => setSelectedMatchId(id)}
           />
         )}
 
         <div className="grid gap-5 lg:grid-cols-12">
-          {/* Primary Column: Ball Feed + Ask the Match */}
+          {/* Primary Column: Ask the Match + Ball Feed */}
           <div className="space-y-5 lg:col-span-7">
-            <AskMatch matchId={selectedMatchId} onCitationClick={handleCitationClick} />
+            <AskMatch
+              matchId={selectedMatchId}
+              isOffline={isOffline}
+              onCitationClick={handleCitationClick}
+            />
             <BallFeed
               balls={balls}
               match={activeMatch}
@@ -488,9 +781,8 @@ export default function App() {
               match={activeMatch}
               user={user}
               predictions={predictions}
-              onPredictionCreated={(pred) =>
-                setPredictions((prev) => [...prev, pred])
-              }
+              isOffline={isOffline}
+              onPredictionCreated={(pred) => setPredictions((prev) => [...prev, pred])}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
             <Leaderboard
@@ -504,6 +796,7 @@ export default function App() {
               user={user}
               messages={chatMessages}
               loading={loading}
+              isOffline={isOffline}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>

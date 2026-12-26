@@ -7,6 +7,7 @@ interface PredictionsProps {
   match: MatchItem | null;
   user: AuthUser | null;
   predictions: PredictionItem[];
+  isOffline?: boolean;
   onPredictionCreated: (pred: PredictionItem) => void;
   onOpenAuth: () => void;
 }
@@ -21,6 +22,7 @@ export function Predictions({
   match,
   user,
   predictions,
+  isOffline = false,
   onPredictionCreated,
   onOpenAuth,
 }: PredictionsProps) {
@@ -157,7 +159,11 @@ export function Predictions({
 
       {/* Status Notice */}
       <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-        {!user ? (
+        {isOffline ? (
+          <p className="text-xs text-amber-300">
+            Requires internet connection — Over Predictions reopen once you are back online.
+          </p>
+        ) : !user ? (
           <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
             <span>Sign in to lock predictions and climb the live leaderboard.</span>
             <button

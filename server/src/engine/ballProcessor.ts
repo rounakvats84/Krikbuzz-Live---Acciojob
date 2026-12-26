@@ -1,4 +1,4 @@
-import { and, eq, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, lt, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { cacheHotBallAndState, clearHotBalls, withMatchLock } from '../config/redis.js';
 import { balls, chatMessages, matches, predictions } from '../db/schema.js';
@@ -9,6 +9,7 @@ import {
 } from '../services/aiService.js';
 import { getMatchLeaderboard } from '../services/leaderboardService.js';
 import { settleOverPredictionsInTx } from '../services/predictionService.js';
+import { dispatchWicketPushAsync } from '../services/pushService.js';
 import {
   serializeBall,
   serializeMatch,
@@ -63,8 +64,9 @@ export async function processDelivery(params: {
   delivery?: DeliveryInput;
   wsHub: WsHub;
   skipAsyncAi?: boolean;
+  isAdminSimulated?: boolean;
 }): Promise<ProcessDeliveryResult> {
-  const { matchId, wsHub, skipAsyncAi = false } = params;
+  const { matchId, wsHub, skipAsyncAi = false, isAdminSimulated = false } = params;
 
   const txResult = await withMatchLock(matchId, async () => {
     return db.transaction(async (tx) => {
@@ -91,9 +93,17 @@ export async function processDelivery(params: {
       const nextWicketsPreview =
         matchRow.status === 'live' ? matchRow.wickets : 0;
 
-      // Count deliveries already bowled in this (cycle, innings) & (cycle, innings, over)
-      const [inningsCountRow] = await tx
-        .select({ count: sql<number>`COUNT(*)::int` })
+      // Fetch prior balls in this (cycle, innings) in chronological order for authentic batting-order tracking
+      const priorInningsBalls = await tx
+        .select({
+          isLegal: balls.isLegal,
+          legalBallNumber: balls.legalBallNumber,
+          runsOffBat: balls.runsOffBat,
+          extrasRuns: balls.extrasRuns,
+          extrasType: balls.extrasType,
+          isWicket: balls.isWicket,
+          batter: balls.batter,
+        })
         .from(balls)
         .where(
           and(
@@ -101,8 +111,9 @@ export async function processDelivery(params: {
             eq(balls.cycle, nextCyclePreview),
             eq(balls.innings, nextInningsPreview)
           )
-        );
-      const deliveryIndexInInnings = Number(inningsCountRow?.count ?? 0);
+        )
+        .orderBy(asc(balls.seq));
+      const deliveryIndexInInnings = priorInningsBalls.length;
 
       const [overCountRow] = await tx
         .select({ count: sql<number>`COUNT(*)::int` })
@@ -118,11 +129,13 @@ export async function processDelivery(params: {
       const ballInOver = Number(overCountRow?.count ?? 0) + 1;
 
       const scripted = getNextScriptedDelivery({
+        matchId,
         cycle: nextCyclePreview,
         innings: nextInningsPreview,
         currentOver: nextOverPreview,
         wickets: nextWicketsPreview,
         deliveryIndexInInnings,
+        priorInningsBalls,
       });
 
       const effectiveInput: DeliveryInput = params.delivery
@@ -207,6 +220,8 @@ export async function processDelivery(params: {
           lastSeq: transition.nextState.lastSeq,
           innings1Summary: transition.cycleTransitioned ? null : matchRow.innings1Summary,
           innings2Summary: transition.cycleTransitioned ? null : matchRow.innings2Summary,
+          innings1Highlights: transition.cycleTransitioned ? null : matchRow.innings1Highlights,
+          innings2Highlights: transition.cycleTransitioned ? null : matchRow.innings2Highlights,
           updatedAt: new Date(),
         })
         .where(eq(matches.id, matchId))
@@ -281,9 +296,21 @@ export async function processDelivery(params: {
     void runRetentionSweep(matchId, txResult.match.cycle);
   }
 
+  // Fire-and-forget single-writer Wicket Push Notifications (Bonus 1 — zero duplicates in G1)
+  if (txResult.ball.isWicket) {
+    void dispatchWicketPushAsync({
+      ball: txResult.ball,
+      match: txResult.match,
+    });
+  }
+
   // Fire-and-forget async non-blocking AI pipelines
   if (!skipAsyncAi) {
-    void generateBallCommentaryAsync({ ball: txResult.ball, wsHub });
+    void generateBallCommentaryAsync({
+      ball: txResult.ball,
+      wsHub,
+      isAdminSimulated,
+    });
 
     if (txResult.endedInnings !== null) {
       void generateInningsSummaryAsync({

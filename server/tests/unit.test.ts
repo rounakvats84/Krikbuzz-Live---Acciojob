@@ -9,11 +9,30 @@ import {
   type MatchEngineState,
 } from '../src/engine/cricketRules.js';
 import {
+  computeBattingOrderState,
+  getNextScriptedDelivery,
+  MATCH_SCRIPTS,
+  SECONDARY_MATCH_LINEUPS,
+  type PriorInningsBall,
+} from '../src/engine/scripts.js';
+import {
+  buildDeterministicInningsHighlights,
+  buildDeterministicInningsSummary,
   buildFactSheetFromRows,
+  pluralize,
+  summaryMentionsExactScore,
   verifyAskDraft,
   verifyBallCommentaryGrounded,
+  verifyInningsSummaryDraft,
 } from '../src/services/aiVerifier.js';
-import { buildProviderRequestBody, callSmartLLM } from '../src/config/ai.js';
+import {
+  generateBallCommentaryAsync,
+  isHighExcitementBall,
+  resetCommentaryCooldownForTests,
+} from '../src/services/aiService.js';
+import type { SerializedBall, WsHub } from '../src/ws/wsHub.js';
+import { buildProviderRequestBody, callFastLLM, callSmartLLM } from '../src/config/ai.js';
+import { buildMatchWsUrl, deriveWsBaseUrl } from '../../client/src/utils/wsUrl.js';
 import { withDbRetry } from '../src/config/db.js';
 import { moderateContent, runLayer1Moderation } from '../src/services/moderationService.js';
 import { scorePrediction } from '../src/services/predictionScoring.js';
@@ -237,6 +256,8 @@ describe('Unit Tests — 3. AI Post-Generation Deterministic Verifier & Failover
     lastSeq: 6,
     innings1Summary: null,
     innings2Summary: null,
+    innings1Highlights: null,
+    innings2Highlights: null,
     updatedAt: new Date(),
   };
 
@@ -372,6 +393,95 @@ describe('Unit Tests — 3. AI Post-Generation Deterministic Verifier & Failover
     expect(
       verifyBallCommentaryGrounded('What a crisp 4 through the covers by R. Sharma! Score 4/0.', sampleBall)
     ).toBe(true);
+  });
+
+  it('G2 3-Highlights Verifier & Deterministic Fallback enforce exact 3 valid grounded highlights', () => {
+    const detHighlights = buildDeterministicInningsHighlights(factSheet, 1);
+    expect(detHighlights).toHaveLength(3);
+    for (const h of detHighlights) {
+      expect(factSheet.validSeqSet.has(h.seq)).toBe(true);
+      expect(h.ballLabel).toMatch(/^Ov \d+\.[1-6]( \((WD|NB)\))? · #\d+$/);
+      expect(h.title.length).toBeGreaterThan(2);
+      expect(h.detail.length).toBeGreaterThan(5);
+    }
+
+    // Valid LLM draft passes and attaches canonical Ov X.Y · #<seq> labels
+    const valid = verifyInningsSummaryDraft(
+      {
+        summary: 'Mumbai Mavericks batted first and posted 18/0 in 1.0 overs, setting a target of 19.',
+        highlights: [
+          { title: 'Top Scorer', detail: 'R. Sharma scored 18 runs off 6 balls.', seq: 4 },
+          { title: 'Opening Boundary', detail: 'R. Sharma hit 4 on 0.1.', seq: 1 },
+          { title: 'Over 1 Surge', detail: 'Over 1 produced 18 runs.', seq: 5 },
+        ],
+      },
+      factSheet,
+      1
+    );
+    expect(valid.ok).toBe(true);
+    expect(valid.highlights).toHaveLength(3);
+    expect(valid.highlights[0]?.ballLabel).toBe('Ov 0.4 · #4');
+
+    // Rejects fabricated seq (999)
+    const badSeq = verifyInningsSummaryDraft(
+      {
+        summary: 'Mumbai Mavericks posted 18/0 in 1.0 overs.',
+        highlights: [
+          { title: 'A', detail: 'R. Sharma scored 18 runs.', seq: 999 },
+          { title: 'B', detail: 'Over 1 produced 18 runs.', seq: 2 },
+          { title: 'C', detail: 'R. Sharma hit 4.', seq: 3 },
+        ],
+      },
+      factSheet,
+      1
+    );
+    expect(badSeq.ok).toBe(false);
+    expect(badSeq.errors.some((e) => e.includes('999'))).toBe(true);
+
+    // Rejects fabricated numbers (e.g. 77 runs)
+    const badNum = verifyInningsSummaryDraft(
+      {
+        summary: 'Mumbai Mavericks posted 18/0 in 1.0 overs.',
+        highlights: [
+          { title: 'A', detail: 'R. Sharma scored 77 runs.', seq: 1 },
+          { title: 'B', detail: 'Over 1 produced 18 runs.', seq: 2 },
+          { title: 'C', detail: 'R. Sharma hit 4.', seq: 3 },
+        ],
+      },
+      factSheet,
+      1
+    );
+    expect(badNum.ok).toBe(false);
+    expect(badNum.errors.some((e) => e.includes('77'))).toBe(true);
+
+    // Rejects wrong length (only 2 highlights)
+    const wrongLen = verifyInningsSummaryDraft(
+      {
+        summary: 'Mumbai Mavericks posted 18/0 in 1.0 overs.',
+        highlights: [
+          { title: 'A', detail: 'R. Sharma scored 18 runs.', seq: 1 },
+          { title: 'B', detail: 'Over 1 produced 18 runs.', seq: 2 },
+        ],
+      },
+      factSheet,
+      1
+    );
+    expect(wrongLen.ok).toBe(false);
+
+    // Rejects Innings 1 "falling short" semantic hallucination
+    const badSemantics = verifyInningsSummaryDraft(
+      {
+        summary: 'Mumbai Mavericks posted 18/0 in 1.0 overs, falling just short of the target.',
+        highlights: [
+          { title: 'A', detail: 'R. Sharma scored 18 runs.', seq: 1 },
+          { title: 'B', detail: 'Over 1 produced 18 runs.', seq: 2 },
+          { title: 'C', detail: 'R. Sharma hit 4.', seq: 3 },
+        ],
+      },
+      factSheet,
+      1
+    );
+    expect(badSemantics.ok).toBe(false);
   });
 
   describe('OpenAI-Compatible Primary -> Fallback Failover', () => {
@@ -633,5 +743,476 @@ describe('Unit Tests — 4. Upgraded Multi-Layer Moderation (English Explicit + 
 
     expect(attempts).toBe(3);
     expect(val).toBe('recovered');
+  });
+
+  it('builds Groq qwen/qwen3.8-27b & openai/gpt-oss-safeguard-20b payloads safely without reasoning_format raw in JSON mode', async () => {
+    const qwenBody = buildProviderRequestBody(
+      {
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: 'test-groq-key-1234567890',
+        model: 'qwen/qwen3.8-27b',
+      },
+      [{ role: 'user', content: 'summarize' }],
+      {
+        maxTokens: 512,
+        jsonSchema: {
+          name: 'test_schema',
+          strict: true,
+          schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
+        },
+      }
+    );
+    expect(qwenBody.max_completion_tokens).toBe(1024);
+    expect(qwenBody.reasoning_effort).toBe('low');
+    expect(qwenBody.reasoning_format).toBeUndefined();
+    expect(qwenBody.response_format).toEqual(
+      expect.objectContaining({ type: 'json_schema' })
+    );
+
+    const safeguardBody = buildProviderRequestBody(
+      {
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: 'test-groq-key-1234567890',
+        model: 'openai/gpt-oss-safeguard-20b',
+      },
+      [{ role: 'user', content: 'classify' }],
+      { maxTokens: 512, jsonMode: true }
+    );
+    expect(safeguardBody.max_completion_tokens).toBe(512);
+    expect(safeguardBody.reasoning_effort).toBe('low');
+    expect(safeguardBody.reasoning_format).toBeUndefined();
+
+    // Safeguard fallback is skipped for purpose='commentary' when primary fails so 3 RPM cap isn't burned
+    await expect(
+      callFastLLM([{ role: 'user', content: 'commentary' }], {
+        purpose: 'commentary',
+        overridePrimary: {
+          baseUrl: 'http://127.0.0.1:1/dead',
+          apiKey: 'test-key-12345678',
+          model: 'openai/gpt-oss-20b',
+        },
+        overrideFallback: {
+          baseUrl: 'http://127.0.0.1:1/should-not-call',
+          apiKey: 'test-key-12345678',
+          model: 'openai/gpt-oss-safeguard-20b',
+        },
+        timeoutMs: 300,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('wsUrl helpers cleanly convert http:// -> ws:// and https:// -> wss:// for Phase 3 deployment portability', () => {
+    expect(deriveWsBaseUrl('http://localhost:4000')).toBe('ws://localhost:4000');
+    expect(deriveWsBaseUrl('http://localhost:4000/')).toBe('ws://localhost:4000');
+    expect(deriveWsBaseUrl('https://krikbuzz.up.railway.app')).toBe('wss://krikbuzz.up.railway.app');
+    expect(deriveWsBaseUrl('https://krikbuzz.up.railway.app/')).toBe('wss://krikbuzz.up.railway.app');
+
+    expect(buildMatchWsUrl('http://localhost:4000', 'demo', 0)).toBe(
+      'ws://localhost:4000/ws?matchId=demo&since=0'
+    );
+    expect(buildMatchWsUrl('https://krikbuzz.up.railway.app', 'demo', 42)).toBe(
+      'wss://krikbuzz.up.railway.app/ws?matchId=demo&since=42'
+    );
+  });
+});
+
+describe('Unit Tests — 5. Phase 2A Cleanup (Batting Order Integrity, Pluralization, G2 Score Formats & Commentary Throttle)', () => {
+  it('enforces unique 11-player lineups across all 3 rotating scripts and secondary matches', () => {
+    for (const script of MATCH_SCRIPTS) {
+      expect(script.teamABatters).toHaveLength(11);
+      expect(new Set(script.teamABatters).size).toBe(11);
+      expect(script.teamBBatters).toHaveLength(11);
+      expect(new Set(script.teamBBatters).size).toBe(11);
+    }
+    const indAus = SECONDARY_MATCH_LINEUPS['ind-aus-t20']!;
+    expect(indAus.teamABatters).toHaveLength(11);
+    expect(new Set(indAus.teamABatters).size).toBe(11);
+    expect(indAus.teamBBatters).toHaveLength(11);
+    expect(new Set(indAus.teamBBatters).size).toBe(11);
+  });
+
+  it('never recycles a dismissed batter across every innings of all 3 rotating scripts and rotates strike on odd runs & over ends', () => {
+    for (let cycle = 1; cycle <= MATCH_SCRIPTS.length; cycle++) {
+      let state = baseMatchState({ cycle, innings: 1, oversPerInnings: 5 });
+
+      for (const innings of [1, 2] as const) {
+        if (innings === 2) {
+          state = {
+            ...state,
+            innings: 2,
+            status: 'innings_break',
+            currentOver: 1,
+            legalBallsInOver: 0,
+            overStarted: false,
+            runs: 0,
+            wickets: 0,
+          };
+        }
+
+        const priorBalls: PriorInningsBall[] = [];
+        const dismissedBatters = new Set<string>();
+        let safetyCap = 0;
+
+        while (safetyCap < 60) {
+          safetyCap += 1;
+          const scripted = getNextScriptedDelivery({
+            matchId: 'demo',
+            cycle,
+            innings,
+            currentOver: state.status === 'live' ? state.currentOver : 1,
+            wickets: state.status === 'live' ? state.wickets : 0,
+            deliveryIndexInInnings: priorBalls.length,
+            priorInningsBalls: priorBalls,
+          });
+
+          // Core invariant: NO already-dismissed batter may ever bat again in the same innings
+          expect(
+            dismissedBatters.has(scripted.batter),
+            `Cycle ${cycle} Innings ${innings} Ball ${priorBalls.length + 1}: dismissed batter "${scripted.batter}" was recycled!`
+          ).toBe(false);
+
+          const res = applyDelivery(state, scripted);
+          if (res.normalized.isWicket) {
+            dismissedBatters.add(scripted.batter);
+          }
+
+          priorBalls.push({
+            isLegal: res.normalized.isLegal,
+            legalBallNumber: res.legalBallNumber,
+            runsOffBat: res.normalized.runsOffBat,
+            extrasRuns: res.normalized.extrasRuns,
+            extrasType: res.normalized.extrasType,
+            isWicket: res.normalized.isWicket,
+            batter: scripted.batter,
+          });
+
+          state = res.nextState;
+          if (res.inningsEnded) break;
+        }
+
+        expect(priorBalls.length).toBeGreaterThan(0);
+      }
+    }
+
+    // Explicit strike-rotation check: odd run swaps strike, over-end swaps strike, wicket brings #3 (never #0/#1 back)
+    const lineup = ['Opener A', 'Opener B', 'Bat 3', 'Bat 4', 'Bat 5'];
+    // Ball 1: single -> Opener B takes strike
+    const afterSingle = computeBattingOrderState(lineup, [
+      { isLegal: true, legalBallNumber: 1, runsOffBat: 1, extrasRuns: 0, extrasType: null, isWicket: false, batter: 'Opener A' },
+    ]);
+    expect(lineup[afterSingle.strikerIndex]).toBe('Opener B');
+
+    // Ball 2: Opener B gets out -> Bat 3 replaces Opener B (Opener B dismissed forever)
+    const afterWicket = computeBattingOrderState(lineup, [
+      { isLegal: true, legalBallNumber: 1, runsOffBat: 1, extrasRuns: 0, extrasType: null, isWicket: false, batter: 'Opener A' },
+      { isLegal: true, legalBallNumber: 2, runsOffBat: 0, extrasRuns: 0, extrasType: null, isWicket: true, batter: 'Opener B' },
+    ]);
+    expect(lineup[afterWicket.strikerIndex]).toBe('Bat 3');
+    expect(lineup[afterWicket.nonStrikerIndex]).toBe('Opener A');
+    expect(afterWicket.dismissedIndices.has(1)).toBe(true);
+
+    // Ball 6 (end of over, 0 runs): strike swaps to non-striker Opener A
+    const afterOverEnd = computeBattingOrderState(lineup, [
+      { isLegal: true, legalBallNumber: 6, runsOffBat: 0, extrasRuns: 0, extrasType: null, isWicket: false, batter: 'Opener A' },
+    ]);
+    expect(lineup[afterOverEnd.strikerIndex]).toBe('Opener B');
+  });
+
+  it('formats singular/plural cricket nouns cleanly and accepts standard score notation in G2 verifier', () => {
+    expect(pluralize(1, 'four')).toBe('1 four');
+    expect(pluralize(2, 'four')).toBe('2 fours');
+    expect(pluralize(0, 'four')).toBe('0 fours');
+    expect(pluralize(1, 'six', 'sixes')).toBe('1 six');
+    expect(pluralize(2, 'six', 'sixes')).toBe('2 sixes');
+    expect(pluralize(0, 'six', 'sixes')).toBe('0 sixes');
+    expect(pluralize(1, 'run')).toBe('1 run');
+    expect(pluralize(1, 'wicket')).toBe('1 wicket');
+    expect(pluralize(1, 'extra')).toBe('1 extra');
+
+    // Build an innings with exactly 1 four, 1 six, 1 wicket, 1 extra
+    const oneEachMatch: MatchRow = {
+      id: 'demo',
+      title: 'Mumbai Mavericks vs Chennai Chargers',
+      teamA: 'Mumbai Mavericks',
+      teamB: 'Chennai Chargers',
+      oversPerInnings: 5,
+      cycle: 1,
+      innings: 1,
+      currentOver: 1,
+      legalBallsInOver: 3,
+      overStarted: true,
+      runs: 11,
+      wickets: 1,
+      target: null,
+      status: 'innings_break',
+      lastSeq: 4,
+      innings1Summary: null,
+      innings2Summary: null,
+      innings1Highlights: null,
+      innings2Highlights: null,
+      updatedAt: new Date(),
+    };
+    const oneEachBalls: BallRow[] = [
+      {
+        id: 'p1',
+        matchId: 'demo',
+        cycle: 1,
+        seq: 1,
+        innings: 1,
+        over: 1,
+        ballInOver: 1,
+        legalBallNumber: 1,
+        isLegal: true,
+        runsOffBat: 4,
+        extrasRuns: 0,
+        totalRuns: 4,
+        extrasType: null,
+        isWicket: false,
+        wicketType: null,
+        batter: 'R. Sharma',
+        bowler: 'D. Chahar',
+        scoreAfter: { runs: 4, wickets: 0, oversDisplay: '0.1', target: null, innings: 1, status: 'live' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+      {
+        id: 'p2',
+        matchId: 'demo',
+        cycle: 1,
+        seq: 2,
+        innings: 1,
+        over: 1,
+        ballInOver: 2,
+        legalBallNumber: 2,
+        isLegal: true,
+        runsOffBat: 6,
+        extrasRuns: 0,
+        totalRuns: 6,
+        extrasType: null,
+        isWicket: false,
+        wicketType: null,
+        batter: 'R. Sharma',
+        bowler: 'D. Chahar',
+        scoreAfter: { runs: 10, wickets: 0, oversDisplay: '0.2', target: null, innings: 1, status: 'live' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+      {
+        id: 'p3',
+        matchId: 'demo',
+        cycle: 1,
+        seq: 3,
+        innings: 1,
+        over: 1,
+        ballInOver: 3,
+        legalBallNumber: 2,
+        isLegal: false,
+        runsOffBat: 0,
+        extrasRuns: 1,
+        totalRuns: 1,
+        extrasType: 'wide',
+        isWicket: false,
+        wicketType: null,
+        batter: 'R. Sharma',
+        bowler: 'D. Chahar',
+        scoreAfter: { runs: 11, wickets: 0, oversDisplay: '0.2', target: null, innings: 1, status: 'live' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+      {
+        id: 'p4',
+        matchId: 'demo',
+        cycle: 1,
+        seq: 4,
+        innings: 1,
+        over: 1,
+        ballInOver: 4,
+        legalBallNumber: 3,
+        isLegal: true,
+        runsOffBat: 0,
+        extrasRuns: 0,
+        totalRuns: 0,
+        extrasType: null,
+        isWicket: true,
+        wicketType: 'bowled',
+        batter: 'R. Sharma',
+        bowler: 'D. Chahar',
+        scoreAfter: { runs: 11, wickets: 1, oversDisplay: '0.3', target: null, innings: 1, status: 'innings_break' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+    ];
+    const fs = buildFactSheetFromRows(oneEachMatch, oneEachBalls);
+    const detSummary = buildDeterministicInningsSummary(fs, 1);
+    const detHighlights = buildDeterministicInningsHighlights(fs, 1);
+
+    expect(detSummary).toContain('1 four, 1 six');
+    expect(detSummary).not.toMatch(/1 fours|1 sixes/);
+    expect(detHighlights[0]!.detail).toContain('1 four, 1 six');
+    expect(detHighlights[0]!.detail).not.toMatch(/1 fours|1 sixes/);
+    expect(detHighlights[2]!.detail).toContain('1 wicket, 1 extra');
+
+    // Score notation helper accepts both "11/1" and "11 runs for the loss of 1 wicket"
+    expect(summaryMentionsExactScore('Team posted 11/1 in 0.3 overs.', 11, 1)).toBe(true);
+    expect(summaryMentionsExactScore('Team scored 11 runs for the loss of 1 wicket in 0.3 overs.', 11, 1)).toBe(true);
+    expect(summaryMentionsExactScore('Team finished on 11 for 1.', 11, 1)).toBe(true);
+    expect(summaryMentionsExactScore('Team finished on 111/1.', 11, 1)).toBe(false);
+
+    // Full G2 verifier passes "11 runs for the loss of 1 wicket" with grounded 3 highlights
+    const verbalScoreVer = verifyInningsSummaryDraft(
+      {
+        summary: 'Mumbai Mavericks scored 11 runs for the loss of 1 wicket in 0.3 overs and set a target of 12.',
+        highlights: [
+          { title: 'Top Batter', detail: 'R. Sharma made 10 runs off 3 balls with 1 four and 1 six.', seq: 2 },
+          { title: 'Key Wicket', detail: 'D. Chahar bowled R. Sharma at 11/1.', seq: 4 },
+          { title: 'Opening Over', detail: 'Over 1 produced 11 runs including 1 extra.', seq: 1 },
+        ],
+      },
+      fs,
+      1
+    );
+    expect(verbalScoreVer.ok).toBe(true);
+    expect(verbalScoreVer.highlights).toHaveLength(3);
+  });
+
+  it('throttles rapid non-wicket LLM ball commentary via cooldown while bypassing cooldown for wickets and Admin /simulate', async () => {
+    resetCommentaryCooldownForTests();
+
+    let llmCalls = 0;
+    const mockServer = http.createServer((_req, res) => {
+      llmCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          model: 'mock-fast',
+          choices: [
+            {
+              message: {
+                content: 'Cracking delivery from D. Chahar as the crowd erupts!',
+              },
+            },
+          ],
+        })
+      );
+    });
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const port = (mockServer.address() as { port: number }).port;
+    const fakeHub = {
+      hasActiveViewers: async () => true,
+      publish: async () => {},
+    } as unknown as WsHub;
+
+    const makeBall = (overrides: Partial<SerializedBall>): SerializedBall => ({
+      id: 'b-throttle',
+      matchId: 'throttle-test-match',
+      cycle: 1,
+      seq: 1,
+      innings: 1,
+      over: 1,
+      ballInOver: 1,
+      legalBallNumber: 1,
+      isLegal: true,
+      runsOffBat: 0,
+      extrasRuns: 0,
+      totalRuns: 0,
+      extrasType: null,
+      isWicket: false,
+      wicketType: null,
+      batter: 'R. Sharma',
+      bowler: 'D. Chahar',
+      scoreAfter: { runs: 4, wickets: 0, oversDisplay: '0.1', target: null, innings: 1, status: 'live' },
+      commentary: null,
+      createdAt: new Date().toISOString(),
+      ...overrides,
+    });
+
+    const llmOptions = {
+      overridePrimary: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: 'test-fast-key-123456',
+        model: 'mock-fast',
+      },
+    };
+
+    try {
+      // High-excitement filter: ONLY 4s, 6s, and wickets qualify
+      expect(isHighExcitementBall(makeBall({ runsOffBat: 4, totalRuns: 4 }))).toBe(true);
+      expect(isHighExcitementBall(makeBall({ runsOffBat: 6, totalRuns: 6 }))).toBe(true);
+      expect(isHighExcitementBall(makeBall({ isWicket: true, wicketType: 'bowled' }))).toBe(true);
+      expect(isHighExcitementBall(makeBall({ runsOffBat: 0, totalRuns: 0 }))).toBe(false);
+      expect(isHighExcitementBall(makeBall({ runsOffBat: 1, totalRuns: 1 }))).toBe(false);
+      expect(isHighExcitementBall(makeBall({ runsOffBat: 0, extrasRuns: 1, totalRuns: 1, extrasType: 'wide', isLegal: false }))).toBe(false);
+      expect(isHighExcitementBall(makeBall({ runsOffBat: 0, totalRuns: 0, legalBallNumber: 6 }))).toBe(false);
+
+      // 1. First FOUR at t=100_000 -> calls LLM (llmCalls = 1)
+      await generateBallCommentaryAsync({
+        ball: makeBall({ seq: 1, runsOffBat: 4, totalRuns: 4 }),
+        wsHub: fakeHub,
+        llmOptions,
+        cooldownMs: 20_000,
+        nowMs: 100_000,
+        skipPersist: true,
+      });
+      expect(llmCalls).toBe(1);
+
+      // 2. Second SIX 5s later (t=105_000, inside 20s cooldown) -> suppressed (llmCalls still 1)
+      await generateBallCommentaryAsync({
+        ball: makeBall({ seq: 2, runsOffBat: 6, totalRuns: 6 }),
+        wsHub: fakeHub,
+        llmOptions,
+        cooldownMs: 20_000,
+        nowMs: 105_000,
+        skipPersist: true,
+      });
+      expect(llmCalls).toBe(1);
+
+      // 3. Wicket 2s later (t=107_000, inside 20s cooldown) -> BYPASSES cooldown (llmCalls = 2)
+      await generateBallCommentaryAsync({
+        ball: makeBall({ seq: 3, isWicket: true, wicketType: 'caught' }),
+        wsHub: fakeHub,
+        llmOptions,
+        cooldownMs: 20_000,
+        nowMs: 107_000,
+        skipPersist: true,
+      });
+      expect(llmCalls).toBe(2);
+
+      // 4. Manual Admin /simulate delivery 1s later (t=108_000, inside 20s cooldown, even a dot) -> BYPASSES cooldown (llmCalls = 3)
+      await generateBallCommentaryAsync({
+        ball: makeBall({ seq: 4, runsOffBat: 0, totalRuns: 0 }),
+        wsHub: fakeHub,
+        isAdminSimulated: true,
+        llmOptions,
+        cooldownMs: 20_000,
+        nowMs: 108_000,
+        skipPersist: true,
+      });
+      expect(llmCalls).toBe(3);
+
+      // 5. Routine single after cooldown expires (t=135_000) -> deterministic template only (llmCalls still 3)
+      await generateBallCommentaryAsync({
+        ball: makeBall({ seq: 5, runsOffBat: 1, totalRuns: 1 }),
+        wsHub: fakeHub,
+        llmOptions,
+        cooldownMs: 20_000,
+        nowMs: 135_000,
+        skipPersist: true,
+      });
+      expect(llmCalls).toBe(3);
+
+      // 6. Next FOUR after 20s cooldown expires (t=135_000 >= 108_000 + 20_000) -> calls LLM (llmCalls = 4)
+      await generateBallCommentaryAsync({
+        ball: makeBall({ seq: 6, runsOffBat: 4, totalRuns: 4 }),
+        wsHub: fakeHub,
+        llmOptions,
+        cooldownMs: 20_000,
+        nowMs: 135_000,
+        skipPersist: true,
+      });
+      expect(llmCalls).toBe(4);
+    } finally {
+      resetCommentaryCooldownForTests();
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
   });
 });

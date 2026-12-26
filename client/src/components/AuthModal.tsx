@@ -140,7 +140,9 @@ export function AuthModal({
               </label>
               <input
                 id="auth-name"
+                name="name"
                 type="text"
+                autoComplete="name"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -156,6 +158,7 @@ export function AuthModal({
             </label>
             <input
               id="auth-email"
+              name="email"
               type="email"
               required
               autoComplete="email"
@@ -172,6 +175,7 @@ export function AuthModal({
             </label>
             <input
               id="auth-password"
+              name="password"
               type="password"
               required
               minLength={6}

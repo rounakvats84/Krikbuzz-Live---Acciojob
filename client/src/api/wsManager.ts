@@ -1,5 +1,8 @@
 import type { ConnectionStatus, WsFrame } from '../types';
+import { buildMatchWsUrl } from '../utils/wsUrl';
 import { getWsBaseUrl } from './client';
+
+export { buildMatchWsUrl };
 
 export interface MatchWsManagerOptions {
   matchId: string;
@@ -120,7 +123,7 @@ export class MatchWsManager {
     this.teardownSocket();
 
     const since = this.options.getLastSeq();
-    const wsUrl = `${getWsBaseUrl()}/ws?matchId=${encodeURIComponent(this.options.matchId)}&since=${since}`;
+    const wsUrl = buildMatchWsUrl(getWsBaseUrl(), this.options.matchId, since);
     this.options.onStatusChange(this.hasConnectedBefore ? 'reconnecting' : 'connecting');
 
     let socket: WebSocket;

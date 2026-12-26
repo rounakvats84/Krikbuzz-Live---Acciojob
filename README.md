@@ -62,13 +62,14 @@ Krikbuzz Live never hardcodes a single LLM vendor. All AI calls go through a pro
 
 | Tier | Env Variables | Used For | Active Primary / Fallback Defaults |
 | --- | --- | --- | --- |
-| **1. Smart / Intelligent Model** | `LLM_SMART_BASE_URL`, `LLM_SMART_API_KEY`, `LLM_SMART_MODEL` (+ `LLM_SMART_FALLBACK_*`) | **Ask the Match** (Stage 3 JSON Q&A) & **G2 Auto Innings Summary** | Primary: `openai/gpt-oss-120b` (Groq) → Fallback: `gemini-3.8-flash` (Gemini) |
-| **2. Fast / Small Model** | `LLM_FAST_BASE_URL`, `LLM_FAST_API_KEY`, `LLM_FAST_MODEL` (+ `LLM_FAST_FALLBACK_*`) | Async 1-line **Ball Commentary** (Active-Viewer guarded + key-ball 10-RPM throttled) & Layer 2 `llm-fast` moderation | Primary: `openai/gpt-oss-20b` (Groq) → Fallback: `gemini-3.5-flash-lite` (Gemini) |
-| **3. Chat & Question Moderation (Fail-Closed Layer 2)** | `MODERATION_PROVIDER`, `OPENAI_MODERATION_API_KEY`, `OPENAI_MODERATION_MODEL` | Layer 2 check after ~0ms Layer 1 (`obscenity` + English explicit/sexual + Romanized Hinglish + Devanagari Hindi) | `MODERATION_PROVIDER=llm-fast` (or `openai` `omni-moderation-latest` / `local-only`) |
+| **1. Smart / Intelligent Model** | `LLM_SMART_BASE_URL`, `LLM_SMART_API_KEY`, `LLM_SMART_MODEL` (+ `LLM_SMART_FALLBACK_*`) | **Ask the Match** (Stage 3 JSON Q&A) & **G2 Auto Innings Summary + 3 Highlights** | Primary: `openai/gpt-oss-120b` (Groq) → Fallback: `qwen/qwen3.8-27b` (Groq) |
+| **2. Fast / Small Model** | `LLM_FAST_BASE_URL`, `LLM_FAST_API_KEY`, `LLM_FAST_MODEL` (+ `LLM_FAST_FALLBACK_*`) | Async 1-line **Ball Commentary** (Active-Viewer guarded + key-ball 10-RPM throttled) & Tier 2/3 safety fallback | Primary: `openai/gpt-oss-20b` (Groq) → Fallback: `openai/gpt-oss-safeguard-20b` (Groq) |
+| **3. Chat & Question Moderation (Fail-Closed Layer 2 + Tier 3)** | `MODERATION_PROVIDER`, `OPENAI_MODERATION_API_KEY`, `OPENAI_MODERATION_MODEL` | Layer 2 check after ~0ms Layer 1 (`obscenity` + English explicit/sexual + Romanized Hinglish + Devanagari Hindi) | `MODERATION_PROVIDER=openai` (`omni-moderation-latest` + Tier 3 `llm-fast` gray-zone sports escalation) |
+| **4. Web Push Wicket Alerts (Bonus 1)** | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | True Web Push OS notifications on every wicket (auto-prunes 410/404 stale subscriptions) | Generate locally via `npx web-push generate-vapid-keys` (never commit private key) |
 
-> **Provider Tuning & Quota Protection**: `server/src/config/ai.ts` automatically sends `max_completion_tokens >= 512` and `reasoning_effort: "low"` for Groq `openai/gpt-oss-*` reasoning models (preventing empty-content truncation), strips unsupported penalty/reasoning parameters when failing over to Gemini (`generativelanguage.googleapis.com`), and smart-throttles live ball commentary to high-excitement deliveries (4s, 6s, wickets, extras, over-ending balls with a 6s cooldown) to preserve Groq's 10 RPM free-tier quota for **Ask the Match** and **Layer 2 Moderation**.
+> **Provider Tuning & Quota Protection**: `server/src/config/ai.ts` enforces `max_completion_tokens >= 512` (`>= 1024` for `qwen/qwen3.8-27b` JSON/Schema mode, never sending `reasoning_format: "raw"`), `reasoning_effort: "low"` on Groq, preserves `openai/gpt-oss-safeguard-20b` (3 RPM free-tier cap) strictly for safety/moderation fallback (never burning it on routine commentary), and smart-throttles live ball commentary to high-excitement deliveries (4s, 6s, wickets, extras, over-ending balls with a 6s cooldown).
 >
-> **Offline / Zero-Key Safety**: When LLM API keys are left blank during offline testing, ball commentary, innings summaries, and Ask the Match fall back cleanly to deterministic grounded templates/aggregators—while still running through the exact same **Stage 4 Deterministic Verifier**.
+> **Offline / Zero-Key Safety**: When LLM API keys are left blank during offline testing, ball commentary, innings summaries + 3 highlights, and Ask the Match fall back cleanly to deterministic grounded templates/aggregators—while still running through the exact same **Stage 4 Deterministic Verifier**.
 
 ---
 
@@ -97,7 +98,10 @@ Startup seeding (`server/src/db/seed.ts`) idempotently ensures two deterministic
 | **M6** | Auth, RBAC & Admin Match Simulation | ✅ Complete | Self-contained JWT + bcryptjs in Neon `users`, strict RBAC (`401`/`403`/`201`) on `/simulate`, single-writer pipeline + per-match distributed lock |
 | **M7** | Mobile-First, Incognito-Safe UI & Documentation | ✅ Complete | Zero-login instant view, reserved header placeholder for Iteration 2 video clip, loading/empty/reconnect states, ARIA/keyboard support, `README.md` + `ARCHITECTURE.md` |
 | **G1** | Horizontal Multi-Instance Scaling via Redis Pub/Sub | ✅ Complete | `RUN_DEMO_SIMULATOR` toggle + Redis leader lease, cross-instance `krikbuzz:match:<id>` Pub/Sub fan-out verified by automated 2-instance test |
-| **G2** | Auto Innings Summaries | ✅ Complete | Async verified summaries persisted to `innings_summaries` & `matches`, broadcast via `innings_summary` WS frame on Innings 1 & 2 end |
+| **G2** | Auto Innings Summary + 3 Grounded Highlights | ✅ Complete | Strict JSON Schema LLM summary + **exact 3 grounded highlights** with clickable `Ov X.Y · #<seq>` chips, Stage 4 verified + deterministic 3-highlight fallback |
+| **Bonus 1** | Push Notifications for Wickets (True Web Push + VAPID) | ✅ Complete | `web-push` VAPID endpoints, single-writer wicket trigger (0 G1 duplicates), 410/404 auto-prune, header Wicket Alerts toggle + Incognito/iOS hints & in-tab chime fallback |
+| **Bonus 2** | Offline PWA Scorecard (Installable + Offline Reload) | ✅ Complete | `vite-plugin-pwa` `injectManifest` unified SW (`sw.ts`), precached shell + Workbox `NetworkFirst` API cache + `localStorage` scorecard snapshot, offline banner & auto-resync |
+| **Bonus 3** | Voice "Ask the Match" (Speech-to-Text + Readback) | ✅ Complete | Web Speech API microphone input (`en-IN` / browser default, interim live transcript, auto-submit through Stage 1–4 pipeline) + optional Speech Synthesis "Read aloud" toggle |
 
 ---
 
@@ -117,6 +121,9 @@ Startup seeding (`server/src/db/seed.ts`) idempotently ensures two deterministic
 | `POST /api/matches/:id/chat` | Bearer JWT | Rate limit (`429`) → Fail-closed moderation (`422`) → Neon + WS (`201`) |
 | `POST /api/matches/:id/ask` | Public / JWT | 4-stage grounded Q&A (`200`, abusive question `422`) |
 | `POST /api/matches/:id/simulate` | Admin JWT | Admin delivery push (`401` / `403` / `201`) via single-writer lock |
+| `GET /api/push/vapid-public-key` | Public | Returns `{ publicKey, enabled }` for Web Push subscription |
+| `POST /api/push/subscribe` | Public / JWT | Upserts browser Web Push subscription into `push_subscriptions` (`201`) |
+| `DELETE /api/push/unsubscribe` | Public | Removes push subscription by endpoint (`200`) |
 | `WS /ws?matchId=<id>&since=<seq>` | Public | Raw WebSocket stream with `replaying → live` catch-up protocol |
 
 ---
@@ -126,5 +133,6 @@ Startup seeding (`server/src/db/seed.ts`) idempotently ensures two deterministic
 | Area | Tool / Model Used | How It Was Used | Human / Automated Verification |
 | --- | --- | --- | --- |
 | Architecture & Code Implementation | Antigravity AI Assistant | Scaffolded monorepo, Drizzle schema, cricket engine, raw `ws` replay state machine, Redis Lua rate limiter, 4-stage AI verifier, React + Tailwind client, and Vitest test suite | Verified with `tsc --noEmit`, production `vite build` & `tsc` builds, Neon Postgres migrations, local Docker Redis, and full automated Vitest suite (unit, API integration, WS replay race, 50-client load, and 2-instance G1 scaling tests) |
-| Runtime Ball Commentary & Ask the Match | Provider-agnostic OpenAI-compatible adapter (`LLM_FAST_*`, `LLM_SMART_*`) | Optional live LLM generation with automatic primary/fallback failover and deterministic Stage 4 citation & numeric reconciliation verification | Automated unit & integration tests validate citation existence, numeric drift rejection, single-retry recovery, and fail-closed `insufficient_evidence` refusal |
-| Runtime Chat Moderation | Layer 1 local filter + Layer 2 (`openai` `omni-moderation-latest` or `llm-fast`) | Fail-closed abuse blocking before DB insert or WS broadcast | Automated tests confirm profanity/obfuscation returns `422` and never touches Neon DB or WebSocket listeners |
+| Runtime Ball Commentary, Ask the Match & G2 3-Highlights | Provider-agnostic OpenAI-compatible adapter (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` → `openai/gpt-oss-safeguard-20b`) | Live 4-model Groq probe, strict JSON Schema mode, automatic failover, and deterministic Stage 4 citation & numeric reconciliation verification (including 3-highlight innings summaries) | Automated unit & integration tests + live Groq probes validate citation existence, 3-highlight grounding, numeric drift rejection, single-retry recovery, and fail-closed `insufficient_evidence` refusal |
+| Runtime Chat Moderation | Layer 1 local filter (`obscenity` + English/Hindi/Hinglish/Devanagari dictionaries) + Layer 2 (`openai` `omni-moderation-latest` or `llm-fast`) | Fail-closed abuse blocking before DB insert or WS broadcast | Automated tests confirm English, obfuscated, and Hindi/Hinglish profanity returns `422` and never touches Neon DB or WebSocket listeners |
+| Phase 2A Bonuses (Web Push, Offline PWA, Voice Ask) | `web-push` (VAPID), `vite-plugin-pwa` (`injectManifest` + Workbox), Web Speech API + Speech Synthesis | Single-writer wicket push notifications with 410 pruning, unified Service Worker (`sw.ts`) offline scorecard caching, and voice Q&A routed through Stage 1–4 verification | Verified via Vitest integration tests (push CRUD + wicket dispatch + 410 prune), production `vite build` / `vite preview`, and live Chrome E2E including full offline page reload |
