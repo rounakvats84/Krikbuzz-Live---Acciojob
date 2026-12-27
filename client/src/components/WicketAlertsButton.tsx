@@ -6,6 +6,7 @@ interface WicketAlertsButtonProps {
   matchId: string;
   isOffline: boolean;
   inTabAlertsEnabled: boolean;
+  compact?: boolean;
   onToggleInTabAlerts: (enabled: boolean) => void;
   onNotice: (text: string, tone?: 'emerald' | 'amber') => void;
 }
@@ -46,6 +47,7 @@ export function WicketAlertsButton({
   matchId,
   isOffline,
   inTabAlertsEnabled,
+  compact = false,
   onToggleInTabAlerts,
   onNotice,
 }: WicketAlertsButtonProps) {
@@ -97,14 +99,12 @@ export function WicketAlertsButton({
       return;
     }
 
-    // iOS Safari non-standalone hint
     if (isIosSafariNonStandalone()) {
       setHint('On iPhone, tap Share → Add to Home Screen first to enable Wicket Alerts.');
       onToggleInTabAlerts(!inTabAlertsEnabled);
       return;
     }
 
-    // Check browser Push/Notification support
     const supportsWebPush =
       'Notification' in window &&
       'serviceWorker' in navigator &&
@@ -118,9 +118,7 @@ export function WicketAlertsButton({
           (next ? 'enabled.' : 'disabled.')
       );
       onNotice(
-        next
-          ? 'In-tab wicket alerts ON (visual + chime fallback)'
-          : 'In-tab wicket alerts OFF',
+        next ? 'In-tab wicket alerts ON (visual + chime fallback)' : 'In-tab wicket alerts OFF',
         'amber'
       );
       return;
@@ -142,7 +140,6 @@ export function WicketAlertsButton({
         return;
       }
 
-      // Request notification permission strictly on user gesture
       if (Notification.permission === 'denied') {
         const next = !inTabAlertsEnabled;
         onToggleInTabAlerts(next);
@@ -187,7 +184,6 @@ export function WicketAlertsButton({
       onToggleInTabAlerts(true);
       onNotice('Wicket Alerts ON · You will be notified on every wicket!', 'emerald');
     } catch {
-      // Incognito Chrome blocks pushManager.subscribe with AbortError/NotAllowedError
       const next = !inTabAlertsEnabled;
       onToggleInTabAlerts(next);
       setHint(
@@ -219,28 +215,32 @@ export function WicketAlertsButton({
               ? 'In-Tab Wicket Alerts active — click to toggle'
               : 'Enable Wicket Push Alerts'
         }
-        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-emerald-400 disabled:opacity-50 ${
+        className={`inline-flex items-center justify-center gap-1.5 rounded-full border font-label text-[12px] font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion disabled:opacity-50 ${
+          compact ? 'h-7 w-7 p-0' : 'px-3 py-1'
+        } ${
           active
-            ? 'border-rose-500/60 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
-            : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-emerald-500/60 hover:text-white'
+            ? 'border-sunset-vermilion bg-vermilion-tint text-on-primary-container hover:bg-sunset-vermilion/20'
+            : 'border-outline bg-transparent text-on-surface hover:border-sunset-vermilion hover:text-vermilion-deep'
         }`}
       >
         {pushSubscribed ? (
-          <BellRing className="h-3.5 w-3.5 text-rose-400" />
+          <BellRing className="h-3.5 w-3.5 text-vermilion-deep" strokeWidth={1.5} />
         ) : inTabAlertsEnabled ? (
-          <Bell className="h-3.5 w-3.5 text-amber-400" />
+          <Bell className="h-3.5 w-3.5 text-vermilion-deep" strokeWidth={1.5} />
         ) : (
-          <BellOff className="h-3.5 w-3.5 text-slate-400" />
+          <BellOff className="h-3.5 w-3.5" strokeWidth={1.35} />
         )}
-        <span className="hidden sm:inline">
-          {pushSubscribed ? 'Wicket Alerts On' : inTabAlertsEnabled ? 'In-Tab Alerts' : 'Wicket Alerts'}
-        </span>
+        {!compact && (
+          <span>
+            {pushSubscribed ? 'Alerts On' : inTabAlertsEnabled ? 'In-Tab On' : 'Wicket Alerts'}
+          </span>
+        )}
       </button>
 
       {hint && (
         <div
           role="status"
-          className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-amber-500/40 bg-slate-900/95 p-2.5 text-[11px] leading-snug text-amber-200 shadow-2xl"
+          className="silver-canvas absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-sunset-vermilion/60 p-2.5 font-body text-[11.5px] leading-snug text-on-surface shadow-lg"
         >
           <div className="flex items-start justify-between gap-2">
             <span>{hint}</span>
@@ -248,7 +248,7 @@ export function WicketAlertsButton({
               type="button"
               onClick={() => setHint(null)}
               aria-label="Dismiss wicket alerts hint"
-              className="text-slate-400 hover:text-white"
+              className="font-bold text-muted-meta hover:text-on-surface"
             >
               ×
             </button>

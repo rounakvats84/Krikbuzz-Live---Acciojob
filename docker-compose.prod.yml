@@ -1,0 +1,139 @@
+# ============================================================
+# Krikbuzz Live — Production 5-Container Stack (AWS EC2 t3.small)
+# Proves live G1 2-instance horizontal WebSocket scaling via Redis Pub/Sub
+# Usage on EC2:
+#   cp .env.prod.example .env.prod   # fill real secrets
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+# ============================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-backend-common: &backend-common
+  image: krikbuzz-server:prod
+  build:
+    context: .
+    dockerfile: server/Dockerfile
+  restart: unless-stopped
+  logging: *default-logging
+  env_file:
+    - path: .env.prod
+      required: false
+  expose:
+    - "4000"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - krikbuzz_internal
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: krikbuzz-postgres
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-krikbuzz}
+      POSTGRES_USER: ${POSTGRES_USER:-krikbuzz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-krikbuzz} -d ${POSTGRES_DB:-krikbuzz}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Internal network ONLY — port 5432 is never exposed publicly
+    networks:
+      - krikbuzz_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: krikbuzz-redis-prod
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "128mb",
+        "--maxmemory-policy",
+        "allkeys-lru",
+      ]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Internal network ONLY — port 6379 is never exposed publicly
+    networks:
+      - krikbuzz_internal
+
+  backend-1:
+    <<: *backend-common
+    container_name: krikbuzz-backend-1
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      INSTANCE_ID: ec2-1
+      RUN_DEMO_SIMULATOR: "true"
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-krikbuzz}}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+
+  backend-2:
+    <<: *backend-common
+    container_name: krikbuzz-backend-2
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      INSTANCE_ID: ec2-2
+      RUN_DEMO_SIMULATOR: "false"
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-krikbuzz}}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: krikbuzz-caddy
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN is required}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend-1:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
+    networks:
+      - krikbuzz_internal
+
+volumes:
+  pg_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  krikbuzz_internal:
+    driver: bridge

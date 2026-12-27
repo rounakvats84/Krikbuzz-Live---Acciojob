@@ -21,8 +21,8 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        background_color: '#020617',
-        theme_color: '#020617',
+        background_color: '#ECEFF3',
+        theme_color: '#ECEFF3',
         icons: [
           {
             src: '/pwa-192x192.png',
@@ -40,6 +40,7 @@ export default defineConfig({
       },
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
+        globIgnores: ['**/*.mp4', '**/media/**'],
       },
       devOptions: {
         enabled: true,

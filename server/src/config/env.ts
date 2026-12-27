@@ -21,6 +21,8 @@ const boolFromEnv = z
     return true;
   });
 
+const DEFAULT_DEV_JWT_SECRET = 'dev-fallback-secret-change-in-production-64-chars';
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -39,7 +41,10 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
 
-  JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters').default('dev-fallback-secret-change-in-production-64-chars'),
+  JWT_SECRET: z
+    .string()
+    .min(16, 'JWT_SECRET must be at least 16 characters')
+    .default(DEFAULT_DEV_JWT_SECRET),
   JWT_EXPIRES_IN: z.string().default('7d'),
 
   VAPID_PUBLIC_KEY: z.string().default(''),
@@ -76,7 +81,31 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): EnvConfig {
       .join('; ');
     throw new Error(`Invalid environment configuration: ${formatted}`);
   }
-  return parsed.data;
+
+  const data = parsed.data;
+  if (data.NODE_ENV === 'production') {
+    const jwtTrimmed = data.JWT_SECRET.trim();
+    if (
+      jwtTrimmed.length < 32 ||
+      jwtTrimmed === DEFAULT_DEV_JWT_SECRET ||
+      /^(dev-fallback|replace-|your-|changeme|placeholder|example|test-secret)/i.test(jwtTrimmed)
+    ) {
+      throw new Error(
+        'Invalid environment configuration: JWT_SECRET must be a strong non-placeholder secret of at least 32 characters in production'
+      );
+    }
+
+    const origins = data.CORS_ORIGIN.split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
+    if (origins.length === 0 || origins.some((o) => o === '*')) {
+      throw new Error(
+        'Invalid environment configuration: CORS_ORIGIN must specify explicit origin(s) and cannot use wildcard "*" in production'
+      );
+    }
+  }
+
+  return data;
 }
 
 export function isConfiguredApiKey(value: string | undefined | null): boolean {

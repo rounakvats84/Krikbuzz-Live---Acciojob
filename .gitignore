@@ -1,6 +1,8 @@
 # Environment files (NEVER commit secrets)
 .env
 .env.local
+.env.prod
+.env.production
 .env.*.local
 server/.env
 server/.env.local
@@ -22,11 +24,16 @@ coverage/
 **/coverage/
 .vitest/
 
-# Strictly local audit reports (NEVER commit)
+# Strictly local audit reports & raw Stitch design exports (NEVER commit)
 LOCAL_AUDIT_REPORT.md
 LOCAL_AUDIT_REPORT_P2A.md
 LOCAL_AUDIT_REPORT_P2A_FIX.md
 LOCAL_AUDIT_REPORT_PREDICTIONS_FIX.md
+LOCAL_AUDIT_REPORT_P2B.md
+LOCAL_AUDIT_REPORT_PRE_DEPLOY.md
+LOCAL_AUDIT_REPORT_SECURITY.md
+stitch-export/
+DESIGN.md
 
 # Logs & OS files
 *.log

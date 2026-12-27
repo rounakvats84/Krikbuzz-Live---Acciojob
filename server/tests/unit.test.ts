@@ -43,7 +43,9 @@ import {
   isPredictionTargetOpen,
   type PredictionMatchState,
 } from '../src/engine/predictionWindow.js';
-import { withDbRetry } from '../src/config/db.js';
+import { sanitizeDbLogMessage, withDbRetry } from '../src/config/db.js';
+import { parseEnv } from '../src/config/env.js';
+import { sanitizeRedisLogMessage } from '../src/config/redis.js';
 import { moderateContent, runLayer1Moderation } from '../src/services/moderationService.js';
 import { scorePrediction } from '../src/services/predictionScoring.js';
 
@@ -1345,5 +1347,236 @@ describe('Unit Tests — 6. Prediction State Machine & Lookahead Window (Cases A
     expect(getNextPredictableTarget(caseDComp)).toEqual(clientGetNextPredictableTarget(caseDComp));
     expect(getNextPredictableTarget(caseDComp)).toMatchObject({ cycle: 8, innings: 1, over: 1, label: 'Next Match · Over 1', isLookahead: true });
     expect(isPredictionTargetOpen(caseDComp, { cycle: 8, innings: 1, over: 1 }).open).toBe(true);
+  });
+});
+
+describe('Unit Tests — 7. Pre-Deploy Grounding & Production Safety (Innings 2 battingTeam + Log Sanitization)', () => {
+  function buildInnings2ChaseFactSheet() {
+    const match: MatchRow = {
+      id: 'demo',
+      title: 'Bengaluru Blasters vs Kolkata Knights (5-Over Blitz)',
+      teamA: 'Bengaluru Blasters',
+      teamB: 'Kolkata Knights',
+      oversPerInnings: 5,
+      cycle: 80,
+      innings: 2,
+      currentOver: 4,
+      legalBallsInOver: 5,
+      overStarted: true,
+      runs: 39,
+      wickets: 3,
+      target: 52,
+      status: 'live',
+      lastSeq: 4008,
+      innings1Summary: 'Bengaluru Blasters scored 51/3 in 5.0 overs.',
+      innings1Highlights: null,
+      innings2Summary: null,
+      innings2Highlights: null,
+      updatedAt: new Date(),
+    };
+
+    const sampleBalls: BallRow[] = [
+      // Representative Innings 1 summary ball (51/3 in 5.0)
+      {
+        id: 'b-inn1',
+        matchId: 'demo',
+        cycle: 80,
+        seq: 3985,
+        innings: 1,
+        over: 5,
+        ballInOver: 6,
+        legalBallNumber: 6,
+        isLegal: true,
+        runsOffBat: 51,
+        extrasRuns: 0,
+        totalRuns: 51,
+        extrasType: null,
+        isWicket: false,
+        wicketType: null,
+        batter: 'V. Kohli',
+        bowler: 'M. Starc',
+        scoreAfter: { runs: 51, wickets: 3, oversDisplay: '5.0', target: 52, innings: 1, status: 'innings_break' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+      // Representative Innings 2 balls totaling 39/3 in 3.5 overs
+      {
+        id: 'b-inn2-1',
+        matchId: 'demo',
+        cycle: 80,
+        seq: 4006,
+        innings: 2,
+        over: 4,
+        ballInOver: 3,
+        legalBallNumber: 3,
+        isLegal: true,
+        runsOffBat: 35,
+        extrasRuns: 0,
+        totalRuns: 35,
+        extrasType: null,
+        isWicket: false,
+        wicketType: null,
+        batter: 'S. Narine',
+        bowler: 'M. Siraj',
+        scoreAfter: { runs: 35, wickets: 2, oversDisplay: '3.3', target: 52, innings: 2, status: 'live' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+      {
+        id: 'b-inn2-2',
+        matchId: 'demo',
+        cycle: 80,
+        seq: 4007,
+        innings: 2,
+        over: 4,
+        ballInOver: 4,
+        legalBallNumber: 4,
+        isLegal: true,
+        runsOffBat: 0,
+        extrasRuns: 0,
+        totalRuns: 0,
+        extrasType: null,
+        isWicket: true,
+        wicketType: 'caught',
+        batter: 'S. Narine',
+        bowler: 'M. Siraj',
+        scoreAfter: { runs: 35, wickets: 3, oversDisplay: '3.4', target: 52, innings: 2, status: 'live' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+      {
+        id: 'b-inn2-3',
+        matchId: 'demo',
+        cycle: 80,
+        seq: 4008,
+        innings: 2,
+        over: 4,
+        ballInOver: 5,
+        legalBallNumber: 5,
+        isLegal: true,
+        runsOffBat: 4,
+        extrasRuns: 0,
+        totalRuns: 4,
+        extrasType: null,
+        isWicket: false,
+        wicketType: null,
+        batter: 'A. Russell',
+        bowler: 'M. Siraj',
+        scoreAfter: { runs: 39, wickets: 3, oversDisplay: '3.5', target: 52, innings: 2, status: 'live' },
+        commentary: null,
+        createdAt: new Date(),
+      },
+    ];
+
+    return buildFactSheetFromRows(match, sampleBalls);
+  }
+
+  it('exposes explicit battingTeam, bowlingTeam, innings1Team, and innings2Team on Stage 2 Fact Sheet', () => {
+    const factSheet = buildInnings2ChaseFactSheet();
+    expect(factSheet.match.innings1Team).toBe('Bengaluru Blasters');
+    expect(factSheet.match.innings2Team).toBe('Kolkata Knights');
+    expect(factSheet.match.battingTeam).toBe('Kolkata Knights');
+    expect(factSheet.match.bowlingTeam).toBe('Bengaluru Blasters');
+  });
+
+  it('Stage 4 rejects Innings 2 current-score answer blaming bowlingTeam and accepts exact battingTeam', () => {
+    const factSheet = buildInnings2ChaseFactSheet();
+
+    // Exact bug reproduced from Phase 2B audit: blaming Innings 1 team (bowlingTeam) for Innings 2 score
+    const badDraft = verifyAskDraft(
+      {
+        status: 'answered',
+        answer: 'Bengaluru Blasters are 39 for 3 in 3.5 overs.',
+        cited_seqs: [4008],
+      },
+      factSheet
+    );
+    expect(badDraft.ok).toBe(false);
+    expect(badDraft.errors.join(' ')).toMatch(/Wrong batting team attribution/i);
+
+    // Also catches compact slash notation attributed to bowlingTeam
+    const badSlash = verifyAskDraft(
+      {
+        status: 'answered',
+        answer: 'Bengaluru Blasters are currently 39/3 after 3.5 overs against Kolkata Knights.',
+        cited_seqs: [4008],
+      },
+      factSheet
+    );
+    expect(badSlash.ok).toBe(false);
+    expect(badSlash.errors.join(' ')).toMatch(/Wrong batting team attribution/i);
+
+    // Accepts exact battingTeam
+    const goodDraft = verifyAskDraft(
+      {
+        status: 'answered',
+        answer: 'Kolkata Knights are 39/3 in 3.5 overs chasing 52.',
+        cited_seqs: [4008],
+      },
+      factSheet
+    );
+    expect(goodDraft.ok).toBe(true);
+
+    // Accepts comparative answer mentioning both teams properly
+    const goodComparative = verifyAskDraft(
+      {
+        status: 'answered',
+        answer: 'Kolkata Knights are 39/3 in 3.5 overs, chasing Bengaluru Blasters\' target of 52.',
+        cited_seqs: [4008],
+      },
+      factSheet
+    );
+    expect(goodComparative.ok).toBe(true);
+
+    // Accepts an Innings 1 retrospective question naming Bengaluru Blasters with Innings 1 score
+    const goodInn1 = verifyAskDraft(
+      {
+        status: 'answered',
+        answer: 'Bengaluru Blasters scored 51 in Innings 1.',
+        cited_seqs: [3985],
+      },
+      factSheet
+    );
+    expect(goodInn1.ok).toBe(true);
+  });
+
+  it('sanitizes Postgres and Redis connection credentials out of error log messages', () => {
+    const pgMsg =
+      'connect ECONNREFUSED postgresql://neondb_owner:superSecretPass123@ep-demo.aws.neon.tech/neondb?password=leak';
+    const sanitizedPg = sanitizeDbLogMessage(pgMsg);
+    expect(sanitizedPg).not.toContain('superSecretPass123');
+    expect(sanitizedPg).not.toContain('leak');
+    expect(sanitizedPg).toContain('postgresql://***:***@ep-demo.aws.neon.tech');
+
+    const redisMsg = 'Failed connecting to rediss://default:upstashSecretToken@us1-example.upstash.io:6379';
+    const sanitizedRedis = sanitizeRedisLogMessage(redisMsg);
+    expect(sanitizedRedis).not.toContain('upstashSecretToken');
+    expect(sanitizedRedis).toContain('rediss://***:***@us1-example.upstash.io:6379');
+  });
+
+  it('refuses weak/default JWT_SECRET and wildcard CORS_ORIGIN when NODE_ENV=production', () => {
+    const baseProdEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://krikbuzz:strongpass@postgres:5432/krikbuzz',
+      REDIS_URL: 'redis://redis:6379',
+      CORS_ORIGIN: 'https://krikbuzz.vercel.app',
+      JWT_SECRET: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    };
+
+    // Valid production env passes
+    expect(() => parseEnv(baseProdEnv)).not.toThrow();
+
+    // Missing/default placeholder JWT_SECRET rejected in production
+    expect(() => parseEnv({ ...baseProdEnv, JWT_SECRET: undefined })).toThrow(/JWT_SECRET/i);
+    expect(() =>
+      parseEnv({ ...baseProdEnv, JWT_SECRET: 'replace-with-strong-random-64-char-secret' })
+    ).toThrow(/JWT_SECRET/i);
+    expect(() => parseEnv({ ...baseProdEnv, JWT_SECRET: 'short-secret-16c' })).toThrow(/JWT_SECRET/i);
+
+    // Wildcard CORS_ORIGIN rejected in production
+    expect(() => parseEnv({ ...baseProdEnv, CORS_ORIGIN: '*' })).toThrow(/CORS_ORIGIN/i);
+    expect(() =>
+      parseEnv({ ...baseProdEnv, CORS_ORIGIN: 'https://krikbuzz.vercel.app, *' })
+    ).toThrow(/CORS_ORIGIN/i);
   });
 });

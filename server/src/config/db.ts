@@ -32,9 +32,18 @@ export const pool = new Pool({
   keepAliveInitialDelayMillis: 10_000,
 });
 
+export function sanitizeDbLogMessage(message: string): string {
+  return message
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/g, '$1***:***@')
+    .replace(/(password=)([^&\s]+)/gi, '$1***');
+}
+
 // Handle errors on idle pool clients
 pool.on('error', (err) => {
-  console.error('[db] Idle Postgres pool client error (recovered automatically):', err.message);
+  console.error(
+    '[db] Idle Postgres pool client error (recovered automatically):',
+    sanitizeDbLogMessage(err.message)
+  );
 });
 
 // CRITICAL: Also attach an error listener to EVERY checked-out client so a mid-query
@@ -42,7 +51,10 @@ pool.on('error', (err) => {
 // of throwing an uncaught EventEmitter 'error' that crashes the Node process.
 pool.on('connect', (client) => {
   client.on('error', (err) => {
-    console.error('[db] Active Postgres client socket error (handled):', err.message);
+    console.error(
+      '[db] Active Postgres client socket error (handled):',
+      sanitizeDbLogMessage(err.message)
+    );
   });
 });
 

@@ -76,42 +76,42 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink-charcoal/40 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
-        <div className="flex items-center justify-between">
+      <div className="silver-canvas vermilion-hero-frame w-full max-w-md rounded-xl p-5 shadow-xl">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 id="auth-modal-title" className="text-lg font-bold text-white">
+            <h2 id="auth-modal-title" className="font-headline text-[18px] font-bold text-on-surface">
               {mode === 'login' ? 'Sign in to Krikbuzz Live' : 'Create a Fan Account'}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              JWT Bearer auth · Incognito-safe (no third-party cookies)
+            <p className="mt-0.5 font-mono text-[11px] text-muted-meta">
+              JWT Bearer auth · Incognito-safe (zero cookies)
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close authentication modal"
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-outline bg-transparent text-on-surface transition hover:border-sunset-vermilion hover:text-vermilion-deep focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        <div className="mt-4 flex rounded-lg bg-slate-950 p-1">
+        <div className="mt-4 flex rounded-full border border-outline bg-white/25 p-0.5">
           <button
             type="button"
             onClick={() => {
               setMode('login');
               setError(null);
             }}
-            className={`flex-1 rounded-md py-1.5 text-sm font-medium transition ${
+            className={`flex-1 rounded-full py-1.5 font-label text-[12px] font-semibold transition-colors duration-150 ${
               mode === 'login'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
+                ? 'border border-sunset-vermilion bg-vermilion-tint text-on-primary-container'
+                : 'border border-transparent text-muted-meta hover:text-on-surface'
             }`}
           >
             Log In
@@ -122,10 +122,10 @@ export function AuthModal({
               setMode('signup');
               setError(null);
             }}
-            className={`flex-1 rounded-md py-1.5 text-sm font-medium transition ${
+            className={`flex-1 rounded-full py-1.5 font-label text-[12px] font-semibold transition-colors duration-150 ${
               mode === 'signup'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-400 hover:text-white'
+                ? 'border border-sunset-vermilion bg-vermilion-tint text-on-primary-container'
+                : 'border border-transparent text-muted-meta hover:text-on-surface'
             }`}
           >
             Sign Up
@@ -135,7 +135,7 @@ export function AuthModal({
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
           {mode === 'signup' && (
             <div>
-              <label htmlFor="auth-name" className="block text-xs font-medium text-slate-300">
+              <label htmlFor="auth-name" className="block font-label text-[12px] font-medium text-body-ink">
                 Display Name
               </label>
               <input
@@ -147,13 +147,13 @@ export function AuthModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Virat Fan"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                className="mt-1 w-full rounded-lg border border-outline bg-white/40 px-3 py-2 font-body text-[13px] text-on-surface placeholder:text-muted-meta focus:border-sunset-vermilion focus:outline-none"
               />
             </div>
           )}
 
           <div>
-            <label htmlFor="auth-email" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="auth-email" className="block font-label text-[12px] font-medium text-body-ink">
               Email
             </label>
             <input
@@ -165,12 +165,12 @@ export function AuthModal({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@krikbuzz.test"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+              className="mt-1 w-full rounded-lg border border-outline bg-white/40 px-3 py-2 font-body text-[13px] text-on-surface placeholder:text-muted-meta focus:border-sunset-vermilion focus:outline-none"
             />
           </div>
 
           <div>
-            <label htmlFor="auth-password" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="auth-password" className="block font-label text-[12px] font-medium text-body-ink">
               Password
             </label>
             <input
@@ -183,14 +183,14 @@ export function AuthModal({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+              className="mt-1 w-full rounded-lg border border-outline bg-white/40 px-3 py-2 font-body text-[13px] text-on-surface placeholder:text-muted-meta focus:border-sunset-vermilion focus:outline-none"
             />
           </div>
 
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+              className="rounded-lg border border-error bg-error-container px-3 py-2 font-body text-[12px] text-on-error-container"
             >
               {error}
             </div>
@@ -199,7 +199,7 @@ export function AuthModal({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            className="w-full rounded-full border border-primary bg-primary px-4 py-2 font-label text-[13px] font-semibold text-on-primary transition-colors duration-150 hover:bg-vermilion-deep focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting
               ? 'Please wait...'
@@ -209,31 +209,31 @@ export function AuthModal({
           </button>
         </form>
 
-        <div className="mt-5 border-t border-slate-800 pt-4">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Seeded Demo Logins (1-Click Dev Access)
+        <div className="mt-4 border-t border-outline-variant pt-3.5">
+          <p className="font-mono text-[10.5px] uppercase tracking-wider text-muted-meta">
+            Seeded Demo Logins (1-Click Access)
           </p>
           <div className="mt-2 grid grid-cols-2 gap-2">
             <button
               type="button"
               disabled={submitting}
               onClick={() => void quickLogin('fan@krikbuzz.test', 'FanPass123!')}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-emerald-500/60 hover:bg-slate-800"
+              className="flex items-center justify-center gap-1.5 rounded-full border border-outline bg-white/25 px-3 py-1.5 font-label text-[12px] font-medium text-on-surface transition hover:border-sunset-vermilion hover:text-vermilion-deep"
             >
-              <User className="h-3.5 w-3.5 text-emerald-400" />
+              <User className="h-3.5 w-3.5 text-vermilion-deep" strokeWidth={1.5} />
               Fan Demo
             </button>
             <button
               type="button"
               disabled={submitting}
               onClick={() => void quickLogin('admin@krikbuzz.test', 'AdminPass123!')}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-amber-500/60 hover:bg-slate-800"
+              className="flex items-center justify-center gap-1.5 rounded-full border border-outline bg-white/25 px-3 py-1.5 font-label text-[12px] font-medium text-on-surface transition hover:border-sunset-vermilion hover:text-vermilion-deep"
             >
-              <Shield className="h-3.5 w-3.5 text-amber-400" />
+              <Shield className="h-3.5 w-3.5 text-vermilion-deep" strokeWidth={1.5} />
               Admin Demo
             </button>
           </div>
-          <p className="mt-2 text-[11px] text-slate-500">
+          <p className="mt-2 font-mono text-[10.5px] text-muted-meta">
             Fan: fan@krikbuzz.test / FanPass123! · Admin: admin@krikbuzz.test / AdminPass123!
           </p>
         </div>

@@ -1,0 +1,32 @@
+# ============================================================
+# Krikbuzz Live — Caddy Reverse Proxy (Automatic HTTPS / WSS)
+# Loads API_DOMAIN from environment (e.g. api.krikbuzz.example.com)
+# ============================================================
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy backend-1:4000 backend-2:4000 {
+		lb_policy round_robin
+
+		health_uri /api/health
+		health_interval 10s
+		health_timeout 3s
+
+		header_up Host {http.request.host}
+		header_up Origin {http.request.header.Origin}
+		header_up X-Real-IP {remote_host}
+
+		# Keep long-lived raw WebSocket (/ws) connections open indefinitely
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

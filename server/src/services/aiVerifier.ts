@@ -92,6 +92,10 @@ export interface MatchFactSheet {
     title: string;
     teamA: string;
     teamB: string;
+    innings1Team: string;
+    innings2Team: string;
+    battingTeam: string;
+    bowlingTeam: string;
     cycle: number;
     innings: number;
     runs: number;
@@ -506,12 +510,21 @@ export function buildFactSheetFromRows(
     .map((b) => ballsBySeq.get(b.seq)!)
     .filter(Boolean);
 
+  const innings1Team = match.teamA;
+  const innings2Team = match.teamB;
+  const battingTeam = match.innings === 1 ? innings1Team : innings2Team;
+  const bowlingTeam = match.innings === 1 ? innings2Team : innings1Team;
+
   return {
     match: {
       id: match.id,
       title: match.title,
       teamA: match.teamA,
       teamB: match.teamB,
+      innings1Team,
+      innings2Team,
+      battingTeam,
+      bowlingTeam,
       cycle: match.cycle,
       innings: match.innings,
       runs: match.runs,
@@ -542,12 +555,67 @@ export function extractNumbersFromText(text: string): string[] {
   return matches ?? [];
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsTeamName(text: string, teamName: string): boolean {
+  const trimmed = teamName.trim();
+  if (!trimmed) return false;
+  return new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmed)}(?![A-Za-z0-9])`, 'i').test(text);
+}
+
+function buildScorePattern(runs: number, wickets: number): RegExp {
+  return new RegExp(
+    `(?:(?<![\\d.])${runs}\\s*(?:/|-)\\s*${wickets}(?![\\d.])|(?<![\\d.])${runs}\\s+(?:runs?\\s+)?for\\s+(?:the\\s+loss\\s+of\\s+)?${wickets}(?:\\s+wickets?)?(?![\\d.]))`,
+    'i'
+  );
+}
+
+function teamDirectlyAttributedToScore(
+  text: string,
+  teamName: string,
+  otherTeamName: string,
+  runs: number,
+  wickets: number
+): boolean {
+  const scoreRe = buildScorePattern(runs, wickets);
+  const teamRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(teamName.trim())}(?![A-Za-z0-9])`, 'i');
+  const otherRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(otherTeamName.trim())}(?![A-Za-z0-9])`, 'i');
+
+  const sentences = text.split(/[.!?;]+/);
+  for (const sentence of sentences) {
+    const teamMatch = teamRe.exec(sentence);
+    const scoreMatch = scoreRe.exec(sentence);
+    if (!teamMatch || !scoreMatch) continue;
+
+    // Pattern 1: "<bowlingTeam> ... <score>" in the same clause without "<battingTeam>" intervening
+    if (teamMatch.index < scoreMatch.index) {
+      const between = sentence.slice(teamMatch.index + teamMatch[0].length, scoreMatch.index);
+      if (between.length <= 55 && !otherRe.test(between) && !/\b(?:set|posted|made|scored\s+\d+\s+in\s+innings\s+1|chasing|against|vs\.?)\b/i.test(between)) {
+        return true;
+      }
+    }
+
+    // Pattern 2: "<score> ... for/by <bowlingTeam>" without "<battingTeam>" intervening
+    if (scoreMatch.index < teamMatch.index) {
+      const between = sentence.slice(scoreMatch.index + scoreMatch[0].length, teamMatch.index);
+      if (between.length <= 45 && !otherRe.test(between) && /\b(?:for|by)\s*$/i.test(between.trimEnd())) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
  * Stage 4: Post-Generation Deterministic Verifier (The Real Guardrail).
  * Enforces:
  * 1. Citation Existence Check — every numeric cited seq must exist in active cycle.
  * 2. Citation Presence Check — factual answered responses must include valid citations.
  * 3. Numeric Reconciliation Check — every standalone number in answer must exist in the fact sheet.
+ * 4. Active-Chase Team Attribution Check — rejects Innings 2 current-score answers that name bowlingTeam instead of battingTeam.
  */
 export function verifyAskDraft(
   draft: LlmAskDraft,
@@ -640,6 +708,39 @@ export function verifyAskDraft(
 
   if (unverifiedNumbers.length > 0) {
     errors.push(`Numeric drift — unverified numbers in answer: [${unverifiedNumbers.join(', ')}]`);
+  }
+
+  // 4. Active-Chase Batting Team Attribution Check
+  if (factSheet.match.innings === 2) {
+    const { battingTeam, bowlingTeam, runs, wickets, oversDisplay } = factSheet.match;
+    if (battingTeam && bowlingTeam && battingTeam.toLowerCase() !== bowlingTeam.toLowerCase()) {
+      const inn1 = factSheet.inningsStats.find((i) => i.innings === 1);
+      const sameAsInn1Score = Boolean(inn1 && inn1.runs === runs && inn1.wickets === wickets);
+      const sameAsInn1Overs = Boolean(inn1 && inn1.oversDisplay === oversDisplay);
+      const mentionsActiveScore = buildScorePattern(runs, wickets).test(draft.answer);
+      const mentionsActiveOvers = new RegExp(`(?<![\\d.])${escapeRegExp(oversDisplay)}(?![\\d.])`).test(draft.answer);
+      const mentionsBowlingTeam = containsTeamName(draft.answer, bowlingTeam);
+      const mentionsBattingTeam = containsTeamName(draft.answer, battingTeam);
+
+      if (
+        mentionsBowlingTeam &&
+        mentionsActiveScore &&
+        (!sameAsInn1Score || (mentionsActiveOvers && !sameAsInn1Overs))
+      ) {
+        const directMisattribution = teamDirectlyAttributedToScore(
+          draft.answer,
+          bowlingTeam,
+          battingTeam,
+          runs,
+          wickets
+        );
+        if (directMisattribution || !mentionsBattingTeam) {
+          errors.push(
+            `Wrong batting team attribution — active Innings 2 score (${runs}/${wickets}) belongs to battingTeam "${battingTeam}", not bowlingTeam "${bowlingTeam}"`
+          );
+        }
+      }
+    }
   }
 
   return {

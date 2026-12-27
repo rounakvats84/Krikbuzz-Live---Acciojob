@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Lock, Sparkles, Target } from 'lucide-react';
+import { CheckCircle2, Clock, Lock, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { AuthUser, MatchItem, PredictionBucket, PredictionItem } from '../types';
 import {
@@ -20,11 +20,17 @@ interface PredictionsProps {
   onOpenAuth: () => void;
 }
 
-const BUCKETS: Array<{ value: PredictionBucket; label: string; desc: string }> = [
-  { value: '0-5', label: '0–5 Runs', desc: 'Tight over' },
-  { value: '6-10', label: '6–10 Runs', desc: 'Balanced over' },
-  { value: '11+', label: '11+ Runs', desc: 'Big over' },
+const BUCKETS: Array<{ value: PredictionBucket; label: string }> = [
+  { value: '0-5', label: '0–5' },
+  { value: '6-10', label: '6–10' },
+  { value: '11+', label: '11+' },
 ];
+
+function compactTabLabel(tab: PredictionTarget): string {
+  if (tab.label.startsWith('Next Match')) return `Next · Ov ${tab.over}`;
+  if (tab.label.startsWith('Inn 2')) return `Inn 2 · Ov ${tab.over}`;
+  return `Ov ${tab.over}`;
+}
 
 export function Predictions({
   match,
@@ -65,7 +71,7 @@ export function Predictions({
     setSelectedTarget(getNextPredictableTarget(match));
   }, [match?.id]);
 
-  // Auto-advance whenever the match state updates and the currently selected target becomes
+  // Auto-advance whenever match state updates and the currently selected target becomes
   // locked or belongs to a completed innings/cycle — NEVER stay stuck on locked Over 5!
   const matchStateKey = match
     ? `${match.id}:${match.cycle}:${match.innings}:${match.currentOver}:${match.overStarted}:${match.legalBallsInOver}:${match.status}`
@@ -81,7 +87,6 @@ export function Predictions({
       if (!prevOpen || !inCurrentTabs) {
         return nextOpenTarget;
       }
-      // Refresh label in case Inn 2 · Over 1 transitioned from lookahead -> live innings_break
       const refreshed = selectorTabs.find((t) => isSameTarget(t, prev));
       return refreshed ?? prev;
     });
@@ -141,42 +146,31 @@ export function Predictions({
     targetOpenCheck.open &&
     !existingForSelected;
 
-  const activeInnings = match?.status === 'innings_break' ? 2 : (match?.innings ?? 1);
+  const recentPicks = [...predictions].slice(-3).reverse();
 
   return (
-    <section
+    <article
       aria-label="Over predictions"
-      className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 shadow-lg"
+      className="flex shrink-0 flex-col gap-2 rounded-xl border border-outline bg-white/15 p-3"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-white">
-            <Target className="h-4 w-4 text-emerald-400" />
-            Over Predictions
-          </h2>
-          <p className="mt-0.5 text-[11px] text-slate-400">
-            Predict total runs in an upcoming over · Exact +10 · Next-Up +3
-          </p>
-        </div>
+      <header className="flex items-center justify-between gap-2">
+        <h2 className="font-headline text-[13px] font-semibold uppercase tracking-wider text-on-surface">
+          Over Predictions
+        </h2>
         {match && nextOpenTarget && (
-          <div className="flex flex-col items-end gap-1">
-            <span
-              data-testid="open-prediction-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300"
-            >
-              {nextOpenTarget.isLookahead && <Sparkles className="h-3 w-3" />}
-              Open: {nextOpenTarget.label}
-            </span>
-            <span className="text-[10px] text-slate-500">
-              Cycle #{match.cycle} · Inn {activeInnings}
-            </span>
-          </div>
+          <span
+            data-testid="open-prediction-badge"
+            className="inline-flex items-center gap-1 rounded-full border border-sunset-vermilion/60 bg-vermilion-tint px-2 py-0.5 font-mono text-[11px] font-bold text-on-primary-container tabular-nums"
+          >
+            {nextOpenTarget.isLookahead && <Sparkles className="h-3 w-3 text-vermilion-deep" />}
+            Open: {nextOpenTarget.label}
+          </span>
         )}
-      </div>
+      </header>
 
-      {/* Over & Lookahead Target Selector Pills */}
+      {/* Slim Over-Selector Strip */}
       <div
-        className="mt-3 flex flex-wrap gap-1.5"
+        className="hairline-scroll flex items-center gap-1 overflow-x-auto pb-0.5"
         role="group"
         aria-label="Select over to predict"
       >
@@ -199,36 +193,18 @@ export function Predictions({
                 setSelectedTarget(tab);
                 setFeedback(null);
               }}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-emerald-400 ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-0.5 font-mono text-[11px] transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion ${
                 isSelected
-                  ? tab.isLookahead
-                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                    : 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  ? 'border-sunset-vermilion bg-vermilion-tint font-bold text-on-primary-container'
                   : locked
-                    ? 'border-slate-800 bg-slate-950/60 text-slate-500 hover:border-slate-700'
-                    : tab.isLookahead
-                      ? 'border-sky-500/50 bg-sky-500/10 text-sky-200 hover:border-sky-400'
-                      : 'border-slate-700 bg-slate-800/60 text-slate-200 hover:border-slate-500'
+                    ? 'border-outline-variant/80 bg-transparent text-muted-meta hover:border-outline'
+                    : 'border-outline bg-white/25 text-on-surface hover:border-sunset-vermilion'
               }`}
             >
-              {locked ? (
-                <Lock className="h-3 w-3" />
-              ) : tab.isLookahead ? (
-                <Sparkles className="h-3 w-3 text-sky-300" />
-              ) : null}
-              {tab.label}
+              {locked && <Lock className="h-2.5 w-2.5" strokeWidth={1.5} />}
+              <span>{compactTabLabel(tab)}</span>
               {predicted && (
-                <span
-                  className={`ml-0.5 rounded px-1 text-[10px] ${
-                    predicted.status === 'scored'
-                      ? predicted.pointsAwarded === 10
-                        ? 'bg-emerald-500/30 text-emerald-200'
-                        : predicted.pointsAwarded === 3
-                          ? 'bg-amber-500/30 text-amber-200'
-                          : 'bg-slate-700 text-slate-300'
-                      : 'bg-emerald-500/25 text-emerald-300'
-                  }`}
-                >
+                <span className="rounded bg-sunset-vermilion/15 px-1 text-[9.5px] font-bold text-vermilion-deep">
                   {predicted.bucket}
                 </span>
               )}
@@ -237,198 +213,146 @@ export function Predictions({
         })}
       </div>
 
-      {/* Status & Bucket Action Box */}
-      <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-        {isOffline ? (
-          <p className="text-xs text-amber-300">
-            Requires internet connection — Over Predictions reopen once you are back online.
-          </p>
-        ) : !user ? (
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-            <span>Sign in to lock predictions and climb the live leaderboard.</span>
+      {/* Interactive Action Area */}
+      {isOffline ? (
+        <p className="rounded-[6px] border border-sunset-vermilion/40 bg-vermilion-tint/60 px-2.5 py-2 font-body text-[11.5px] text-on-primary-container">
+          Requires internet connection — Over Predictions reopen once you are back online.
+        </p>
+      ) : !user ? (
+        <div className="flex items-center justify-between gap-2 rounded-[6px] border border-outline-variant bg-white/15 px-2.5 py-2">
+          <span className="font-body text-[11.5px] text-body-ink">
+            Sign in to predict overs (+10 exact / +3 next-up).
+          </span>
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="shrink-0 rounded-full border border-sunset-vermilion bg-vermilion-tint px-3 py-1 font-label text-[11px] font-semibold text-on-primary-container transition hover:bg-sunset-vermilion/20"
+          >
+            Log In
+          </button>
+        </div>
+      ) : !effectiveTarget || !match ? (
+        <p className="font-body text-[11.5px] text-muted-meta">Loading live over window...</p>
+      ) : !targetOpenCheck.open ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-outline-variant bg-white/15 px-2.5 py-2">
+          <span className="inline-flex items-center gap-1 font-body text-[11.5px] text-muted-meta">
+            <Lock className="h-3 w-3 shrink-0" />
+            {effectiveTarget.label} is locked.
+          </span>
+          {nextOpenTarget && !isSameTarget(effectiveTarget, nextOpenTarget) && (
             <button
               type="button"
-              onClick={onOpenAuth}
-              className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              onClick={() => {
+                setSelectedTarget(nextOpenTarget);
+                setFeedback(null);
+              }}
+              className="rounded-full border border-sunset-vermilion/60 bg-vermilion-tint px-2.5 py-0.5 font-mono text-[11px] font-bold text-on-primary-container hover:border-sunset-vermilion"
             >
-              Log In
+              Jump to {nextOpenTarget.label} →
             </button>
-          </div>
-        ) : !effectiveTarget || !match ? (
-          <p className="text-xs text-slate-400">Loading live over window...</p>
-        ) : !targetOpenCheck.open ? (
-          <div className="space-y-2">
-            <p className="flex items-center gap-1.5 text-xs text-amber-300">
-              <Lock className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {effectiveTarget.label} is locked (locks on the first delivery, including wides &
-                no-balls).
-              </span>
-            </p>
-            {existingForSelected && (
-              <p className="text-xs text-slate-300">
-                Your pick: <strong className="text-white">{existingForSelected.bucket}</strong> ·{' '}
-                {existingForSelected.status === 'scored' ? (
-                  <strong className="text-emerald-300">
-                    {existingForSelected.pointsAwarded === 10
-                      ? 'Won +10'
-                      : existingForSelected.pointsAwarded === 3
-                        ? 'Close +3'
-                        : '0 pts'}
-                    {existingForSelected.actualRuns !== undefined
-                      ? ` (${existingForSelected.actualRuns} runs)`
-                      : ''}
-                  </strong>
-                ) : (
-                  <span className="text-slate-400">Pending settlement</span>
-                )}
-              </p>
-            )}
-            {nextOpenTarget && !isSameTarget(effectiveTarget, nextOpenTarget) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedTarget(nextOpenTarget);
-                  setFeedback(null);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
-              >
-                Jump to {nextOpenTarget.label} →
-              </button>
-            )}
-          </div>
-        ) : existingForSelected ? (
-          <div className="space-y-2">
-            <p className="flex items-center gap-1.5 text-xs text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                Locked <strong>{existingForSelected.bucket}</strong> for{' '}
-                <strong>{effectiveTarget.label}</strong> (
-                {existingForSelected.status === 'scored'
-                  ? existingForSelected.pointsAwarded === 10
-                    ? 'Won +10'
-                    : existingForSelected.pointsAwarded === 3
-                      ? 'Close +3'
-                      : '0 pts'
-                  : 'Pending'}
-                ).
-              </span>
-            </p>
-            {effectiveTarget.isLookahead && (
-              <p className="text-[11px] text-sky-300/90">
-                Pre-predicted ahead of time! Your pick stays active automatically once{' '}
-                {effectiveTarget.cycle > match.cycle ? 'the next match' : 'Innings 2'} begins.
-              </p>
-            )}
-          </div>
-        ) : (
-          <div>
-            {effectiveTarget.isLookahead && (
-              <p className="mb-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-200">
-                <Sparkles className="mr-1 inline h-3 w-3 text-sky-300" />
-                Final over is live — pre-predict{' '}
-                <strong>{effectiveTarget.label}</strong> now before Ball 1 locks it!
-              </p>
-            )}
-            <p className="text-xs font-medium text-slate-300">
-              Pick run bucket for{' '}
-              <strong className="text-white">
+          )}
+        </div>
+      ) : existingForSelected ? (
+        <div className="flex flex-col gap-1 rounded-[6px] border border-success/40 bg-success-container/60 px-2.5 py-2">
+          <p className="flex items-center gap-1.5 font-label text-[11.5px] font-medium text-on-success-container">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Locked <strong>{existingForSelected.bucket}</strong> for{' '}
+              <strong>{effectiveTarget.label}</strong> (
+              {existingForSelected.status === 'scored'
+                ? existingForSelected.pointsAwarded === 10
+                  ? 'Won +10'
+                  : existingForSelected.pointsAwarded === 3
+                    ? 'Close +3'
+                    : '0 pts'
+                : 'Pending'}
+              )
+            </span>
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-1 font-label text-[11px] text-muted-meta">
+            <span>
+              Pick runs for{' '}
+              <strong className="text-on-surface">
                 {effectiveTarget.cycle > match.cycle
                   ? `Next Match (Cycle #${effectiveTarget.cycle}) · Inn 1, Over 1`
                   : `Innings ${effectiveTarget.innings}, Over ${effectiveTarget.over}`}
               </strong>
-              :
-            </p>
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
-              {BUCKETS.map((b) => (
-                <button
-                  key={b.value}
-                  type="button"
-                  disabled={!canPredictSelected || submittingBucket !== null}
-                  onClick={() => void handlePredict(b.value)}
-                  className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-900 px-2 py-2.5 text-center transition hover:border-emerald-400 hover:bg-emerald-500/15 disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                >
-                  <span className="text-sm font-bold text-white">{b.label}</span>
-                  <span className="mt-0.5 text-[10px] text-slate-400">{b.desc}</span>
-                </button>
-              ))}
-            </div>
+            </span>
+            <span className="font-mono text-[10px]">+10 exact · +3 next-up</span>
           </div>
-        )}
-
-        {feedback && (
-          <p
-            role="status"
-            className={`mt-2.5 text-xs font-medium ${
-              feedback.type === 'success' ? 'text-emerald-300' : 'text-rose-300'
-            }`}
-          >
-            {feedback.text}
-          </p>
-        )}
-      </div>
-
-      {/* User's Current & Pre-Submitted Next-Cycle Predictions */}
-      {user && predictions.length > 0 && (
-        <div className="mt-3">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Your Picks (Cycle #{match?.cycle ?? 1}
-            {match && predictions.some((p) => p.cycle > match.cycle)
-              ? ` + Next Match #${match.cycle + 1}`
-              : ''}
-            )
-          </h3>
-          <div className="mt-1.5 space-y-1.5">
-            {predictions.map((p) => {
-              const isNextCycle = Boolean(match && p.cycle > match.cycle);
-              return (
-                <div
-                  key={p.id}
-                  data-testid={`pred-row-${p.cycle}-${p.innings}-${p.over}`}
-                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs"
-                >
-                  <span className="text-slate-300">
-                    {isNextCycle ? (
-                      <span className="mr-1 rounded bg-sky-500/20 px-1 py-0.5 text-[10px] font-semibold text-sky-300">
-                        Next Match
-                      </span>
-                    ) : null}
-                    Inn {p.innings} · Over {p.over} →{' '}
-                    <strong className="text-white">{p.bucket}</strong>
-                    {p.status === 'scored' && p.actualRuns !== undefined && (
-                      <span className="ml-1.5 text-[11px] text-slate-400">
-                        ({p.actualRuns} runs)
-                      </span>
-                    )}
-                  </span>
-                  {p.status === 'scored' ? (
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                        p.pointsAwarded === 10
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : p.pointsAwarded === 3
-                            ? 'bg-amber-500/20 text-amber-300'
-                            : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {p.pointsAwarded === 10
-                        ? 'Won +10'
-                        : p.pointsAwarded === 3
-                          ? 'Close +3'
-                          : '0 pts'}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
-                      <Clock className="h-3 w-3" />
-                      Pending
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Predict runs in over">
+            {BUCKETS.map((b) => (
+              <button
+                key={b.value}
+                type="button"
+                disabled={!canPredictSelected || submittingBucket !== null}
+                onClick={() => void handlePredict(b.value)}
+                className="rounded-[6px] border border-outline bg-transparent py-2 font-mono text-[12px] font-bold text-on-surface transition-colors duration-150 hover:border-sunset-vermilion hover:bg-vermilion-tint hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {submittingBucket === b.value ? '...' : b.label}
+              </button>
+            ))}
           </div>
         </div>
       )}
-    </section>
+
+      {feedback && (
+        <p
+          role="status"
+          className={`font-label text-[11px] font-medium ${
+            feedback.type === 'success' ? 'text-success' : 'text-error'
+          }`}
+        >
+          {feedback.text}
+        </p>
+      )}
+
+      {/* Compact Recent Picks Status Strip */}
+      {user && recentPicks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-outline-variant pt-1.5">
+          {recentPicks.map((p) => {
+            const isNextCycle = Boolean(match && p.cycle > match.cycle);
+            const prefix = isNextCycle ? 'Next · Ov 1' : `Inn ${p.innings} · Ov ${p.over}`;
+            return (
+              <span
+                key={p.id}
+                data-testid={`pred-row-${p.cycle}-${p.innings}-${p.over}`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-label text-[11px] ${
+                  p.status === 'scored'
+                    ? p.pointsAwarded === 10
+                      ? 'border-success bg-success-container text-on-success-container'
+                      : p.pointsAwarded === 3
+                        ? 'border-sunset-vermilion/60 bg-vermilion-tint text-on-primary-container'
+                        : 'border-outline bg-transparent text-muted-meta'
+                    : 'border-outline bg-white/25 text-body-ink'
+                }`}
+              >
+                {p.status === 'pending' && <Clock className="h-2.5 w-2.5 text-muted-meta" />}
+                <span>
+                  {prefix} · <strong>{p.bucket}</strong>
+                  {p.status === 'scored' && p.actualRuns !== undefined
+                    ? ` (${p.actualRuns}r)`
+                    : ''}
+                </span>
+                <span className="font-mono text-[10px] font-bold">
+                  [
+                  {p.status === 'scored'
+                    ? p.pointsAwarded === 10
+                      ? 'Won +10'
+                      : p.pointsAwarded === 3
+                        ? 'Close +3'
+                        : '0 pts'
+                    : 'Pending'}
+                  ]
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </article>
   );
 }

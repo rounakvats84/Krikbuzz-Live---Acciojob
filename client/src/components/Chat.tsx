@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { AlertTriangle, MessageSquare, Send, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Send, ShieldAlert } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { AuthUser, ChatMessageItem } from '../types';
 
@@ -68,7 +68,7 @@ export function Chat({
           setCooldown(secs);
           setInlineNotice({
             kind: 'rate_limit',
-            text: `Slow down! Max 5 messages / 10s. Try again in ${secs}s.`,
+            text: `Rate limit reached — max 5 msgs / 10s. Retry in ${secs}s.`,
           });
         } else if (err.status === 422) {
           setInlineNotice({
@@ -87,58 +87,53 @@ export function Chat({
   }
 
   return (
-    <section
+    <article
       aria-label="Live fan chat"
-      className="flex flex-col rounded-2xl border border-slate-800 bg-slate-900/90 shadow-lg"
+      className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-xl border border-outline bg-white/15 p-3.5"
     >
-      <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-        <div>
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-white">
-            <MessageSquare className="h-4 w-4 text-sky-400" />
-            Live Fan Chat
-          </h2>
-          <p className="text-[11px] text-slate-400">
-            Moderated · 5 msgs / 10s rate limit
-          </p>
-        </div>
-        <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
+      <header className="flex shrink-0 items-center justify-between border-b border-outline-variant pb-1.5">
+        <h2 className="font-headline text-[13px] font-semibold uppercase tracking-wider text-on-surface">
+          Live Fan Chat
+        </h2>
+        <span className="font-mono text-[11px] text-muted-meta tabular-nums">
           {messages.length} msgs
         </span>
-      </div>
+      </header>
 
-      <div className="h-64 space-y-2 overflow-y-auto px-4 py-3">
+      <div className="hairline-scroll flex min-h-[180px] flex-1 flex-col gap-2 overflow-y-auto pr-1 lg:min-h-0">
         {loading ? (
-          <div className="space-y-2">
+          <div className="space-y-2 py-1">
             {[1, 2, 3].map((n) => (
-              <div key={n} className="h-10 animate-pulse rounded-lg bg-slate-800/70" />
+              <div key={n} className="h-9 animate-pulse rounded bg-outline-variant/50" />
             ))}
           </div>
         ) : messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-center text-xs text-slate-500">
+          <div className="flex flex-1 items-center justify-center py-6 text-center font-body text-[12px] text-muted-meta">
             No messages yet. Start cheering for your side!
           </div>
         ) : (
           messages.map((msg) => {
-            const isMine = user && msg.userId === user.id;
+            const isMine = Boolean(user && msg.userId === user.id);
             return (
-              <div
-                key={msg.id}
-                className={`rounded-xl px-3 py-2 text-xs ${
-                  isMine
-                    ? 'border border-emerald-500/30 bg-emerald-500/10'
-                    : 'border border-slate-800/80 bg-slate-950/60'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-emerald-300">{msg.userName}</span>
-                  <span className="text-[10px] text-slate-500">
+              <div key={msg.id} className="flex flex-col gap-0.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`font-label text-[11.5px] font-medium ${
+                      isMine ? 'text-vermilion-deep' : 'text-muted-meta'
+                    }`}
+                  >
+                    {msg.userName}
+                  </span>
+                  <span className="font-mono text-[10.5px] text-muted-slate tabular-nums">
                     {new Date(msg.createdAt).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}
                   </span>
                 </div>
-                <p className="mt-0.5 break-words text-slate-200">{msg.text}</p>
+                <p className="break-words font-body text-[12px] leading-[17px] text-body-ink">
+                  {msg.text}
+                </p>
               </div>
             );
           })
@@ -146,14 +141,15 @@ export function Chat({
         <div ref={bottomRef} />
       </div>
 
-      <div className="border-t border-slate-800 p-3">
+      {/* Pinned Bottom Input Bar + Inline Moderation/Rate-Limit Alert Slot */}
+      <div className="flex shrink-0 flex-col gap-1.5 border-t border-outline-variant pt-2">
         {inlineNotice && (
           <div
             role="alert"
-            className={`mb-2 flex items-start gap-1.5 rounded-lg border px-2.5 py-2 text-xs ${
+            className={`flex items-start gap-1.5 rounded-[6px] border px-2.5 py-1.5 font-body text-[11px] leading-snug ${
               inlineNotice.kind === 'rate_limit'
-                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                ? 'border-sunset-vermilion/60 bg-vermilion-tint text-on-primary-container'
+                : 'border-error bg-error-container text-on-error-container'
             }`}
           >
             {inlineNotice.kind === 'rate_limit' ? (
@@ -170,47 +166,58 @@ export function Chat({
         )}
 
         {isOffline ? (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <div className="rounded-[6px] border border-sunset-vermilion/40 bg-vermilion-tint/60 px-2.5 py-1.5 font-body text-[11.5px] text-on-primary-container">
             Requires internet connection — Live Fan Chat resumes automatically once back online.
           </div>
         ) : !user ? (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-400">
-            <span>Read-only mode · Sign in to chat live</span>
+          <div className="flex items-center justify-between gap-2 rounded-full border border-outline bg-white/20 py-1 pl-3 pr-1">
+            <span className="font-body text-[11.5px] text-muted-meta">
+              Read-only · Sign in to chat live
+            </span>
             <button
               type="button"
               onClick={onOpenAuth}
-              className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white transition hover:bg-emerald-500"
+              className="shrink-0 rounded-full border border-sunset-vermilion bg-vermilion-tint px-3 py-1 font-label text-[11px] font-semibold text-on-primary-container transition hover:bg-sunset-vermilion/20"
             >
               Sign In
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="flex items-center gap-2">
+          <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+            <label htmlFor="fan-chat-input" className="sr-only">
+              Write a fan chat message
+            </label>
             <input
               id="fan-chat-input"
               name="chatMessage"
               type="text"
               autoComplete="off"
-              aria-label="Write a fan chat message"
               maxLength={300}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Cheer on the match (max 300 chars)..."
+              placeholder="Say something to the stand..."
               disabled={cooldown > 0 || isOffline}
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+              className="min-w-0 flex-1 rounded-full border border-outline bg-white/25 px-3 py-1.5 font-body text-[12px] text-on-surface placeholder:text-muted-meta focus:border-sunset-vermilion focus:outline-none focus:ring-0 disabled:opacity-60"
             />
             <button
               type="submit"
               disabled={sending || cooldown > 0 || isOffline || text.trim().length === 0}
               aria-label="Send chat message"
-              className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-primary bg-primary text-on-primary transition-colors duration-150 hover:bg-vermilion-deep focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <Send className="h-3.5 w-3.5" />
-              {cooldown > 0 ? `${cooldown}s` : 'Send'}
+              {cooldown > 0 ? (
+                <span className="font-mono text-[10px] font-bold">{cooldown}</span>
+              ) : (
+                <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
             </button>
           </form>
         )}
+
+        <span className="font-mono text-[10.5px] text-muted-meta">
+          Rate limit: 5 msgs / 10s · Auto-moderated
+        </span>
       </div>
-    </section>
+    </article>
   );
 }

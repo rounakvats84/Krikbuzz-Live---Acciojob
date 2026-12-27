@@ -35,8 +35,8 @@ flowchart LR
 
     subgraph ExternalAI["Provider-Agnostic OpenAI-Compatible APIs"]
         Smart["Smart LLM: Groq gpt-oss-120b -> Groq qwen3.8-27b"]
-        Fast["Fast LLM: Groq gpt-oss-20b -> Groq gpt-oss-safeguard-20b"]
-        Mod["Layer 2/3 Moderation (OpenAI omni-moderation + llm-fast gray-zone)"]
+        Fast["Fast LLM: NVIDIA NIM / Groq fast model + failover"]
+        Mod["3-Tier Moderation (Layer 1 regex -> Layer 2 omni-moderation -> Tier 3 llm-fast)"]
     end
 
     UI <--> SW
@@ -73,7 +73,7 @@ flowchart LR
 
 ## 2. Database Schema & Integrity Constraints (Neon Postgres)
 
-All 6 tables are managed via Drizzle ORM migrations (`server/src/db/schema.ts`):
+All 7 tables are managed via Drizzle ORM migrations (`server/src/db/schema.ts`):
 
 | Table | Primary Key | Key Columns | Integrity Constraints & Indexes |
 | --- | --- | --- | --- |
@@ -115,7 +115,8 @@ Prediction scoring is isolated in the pure function `scorePrediction(predictedBu
    - **(b)** the innings ends mid-over (10th wicket falls or chasing team reaches `target`).
    
    In case (b), the partial final over is settled immediately using the exact `SUM(total_runs)` recorded across all deliveries in that over so no fan prediction is ever left stranded in `pending` status.
-4. **Idempotency**: Settlement executes inside a Postgres transaction updating only rows where `status = 'pending'` (`WHERE id = $1 AND status = 'pending'`), ensuring re-running settlement never double-awards points.
+4. **Idempotency & Post-Commit Broadcast**: Settlement executes inside a Postgres transaction updating only rows where `status = 'pending'` (`WHERE id = $1 AND status = 'pending'`), ensuring re-running settlement never double-awards points. Both `predictions_scored` and `leaderboard_update` WebSocket frames are published **strictly after** the Postgres transaction commits so subscribers never read stale pre-commit totals, and the match leaderboard aggregates scored predictions across retained cycles so points earned on Innings 2 Over 5 never vanish on cycle rollover.
+5. **Over 5 → Over 1 Lookahead Pre-Prediction Window**: A shared deterministic helper (`getNextPredictableTarget` in `server/src/engine/predictionWindow.ts` & `client/src/utils/predictionWindow.ts`) automatically opens `Inn 2 · Over 1` (`cycle, innings: 2, over: 1`) as soon as Innings 1 Over 5 locks (or during `innings_break`), and opens `Next Match · Over 1` (`cycle + 1, innings: 1, over: 1`) as soon as Innings 2 Over 5 locks (or when `completed`), giving fans the full ~18–21 second over window to lock Over 1 calmly. Retention sweeps prune only `cycle < newCycle - 2`, preserving pre-submitted `cycle + 1` predictions seamlessly across rollover.
 
 ---
 
@@ -156,8 +157,12 @@ stateDiagram-v2
    - **Citation Existence Check**: Rejects any `seq` not present in the active cycle.
    - **Citation Presence Check**: Rejects factual `answered` responses with empty citations.
    - **Numeric Reconciliation Check**: Extracts all standalone numbers in `answer` and rejects any value absent from the Stage 2 Fact Sheet (catching numeric drift immediately).
+   - **Active-Chase Team Attribution Check**: Explicitly tracks `battingTeam`, `bowlingTeam`, `innings1Team`, and `innings2Team` on the Stage 2 Fact Sheet and rejects Innings 2 current-score drafts that mistakenly attribute the chasing score to `bowlingTeam` instead of `battingTeam`.
    - **Fail-Closed Recovery**: Executes at most **1 strict retry** with the exact verifier error message. If verification fails again, never leaks the draft—returns `status: "insufficient_evidence"` cleanly.
-- **Anti-Quota-Burn Active-Viewer Guard & 10-RPM Free-Tier Protection**: Async ball commentary checks active WebSocket connections or recent HTTP activity (`< 120s`, synced via Redis across instances) AND smart-throttles `LLM_FAST_*` to high-excitement deliveries (4s, 6s, wickets, extras, over-ending balls with a 6s cooldown), using crisp deterministic templates for routine dots/singles so Groq's 10 RPM budget stays reserved for Ask the Match and Layer 2 Moderation.
+- **Anti-Quota-Burn Active-Viewer Guard & Configurable Cooldown**: Async ball commentary checks active WebSocket connections or recent HTTP activity (`< 120s`, synced via Redis across instances) and throttles `LLM_FAST_*` to high-excitement deliveries (wickets, sixes, fours with configurable `COMMENTARY_COOLDOWN_MS`, while wickets and Admin `/simulate` deliveries always bypass the cooldown).
+
+### Production Container Hardening
+- Server explicitly binds `0.0.0.0` + `process.env.PORT` with HTTP and raw `ws` sharing a single port, sets `app.set('trust proxy', 1)` for HTTPS reverse proxies, validates comma-separated `CORS_ORIGIN` entries cleanly, sanitizes Postgres/Redis URL credentials in all error listeners, and on `SIGTERM`/`SIGINT` stops the demo timer, closes every open WebSocket with code `1001` (*Going Away*) for instant client reconnect, and drains Redis + Neon pools cleanly.
 
 ---
 

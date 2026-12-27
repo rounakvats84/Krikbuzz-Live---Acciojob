@@ -15,11 +15,17 @@ function buildRedisOptions(url: string): RedisOptions {
   };
 }
 
+export function sanitizeRedisLogMessage(message: string): string {
+  return message
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]*):([^@/\s]+)@/g, '$1***:***@')
+    .replace(/(password=)([^&\s]+)/gi, '$1***');
+}
+
 export function createRedisClient(url: string = env.REDIS_URL): Redis {
   const client = new Redis(url, buildRedisOptions(url));
   client.on('error', (err) => {
     if (env.NODE_ENV !== 'test') {
-      console.error('[redis] client error:', err.message);
+      console.error('[redis] client error:', sanitizeRedisLogMessage(err.message));
     }
   });
   return client;

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  ArrowUp,
   CheckCircle2,
   Mic,
   MicOff,
-  Search,
-  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -54,11 +53,10 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-const SAMPLE_QUESTIONS = [
-  'What is the current score?',
-  'Who is the top scorer so far?',
-  'How many boundaries have been hit?',
-  'Who will win this match?',
+const QUICK_PROMPTS: Array<{ label: string; query: string }> = [
+  { label: 'Score now?', query: 'What is the current score, wickets, and overs right now?' },
+  { label: 'Top scorer?', query: 'Who is the top scorer so far?' },
+  { label: 'Last wicket?', query: 'Have any wickets fallen yet? Who got out on the last wicket?' },
 ];
 
 export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMatchProps) {
@@ -66,6 +64,7 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AskMatchResult | null>(null);
+  const [latencySec, setLatencySec] = useState<string | null>(null);
 
   // Bonus 3: Voice input & Speech Synthesis readback state
   const [listening, setListening] = useState(false);
@@ -117,9 +116,11 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
 
       setLoading(true);
       setError(null);
+      const t0 = performance.now();
       try {
         const res = await api.askMatch(matchId, trimmed);
         setResult(res);
+        setLatencySec(`${((performance.now() - t0) / 1000).toFixed(1)}s`);
         if ((options.fromVoice || readAloud) && res.answer) {
           speakText(res.answer);
         }
@@ -154,7 +155,7 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       setVoiceNote(
-        'Voice input is not supported in this browser. You can still type your question below.'
+        'Voice input is not supported in this browser. You can still type your question.'
       );
       return;
     }
@@ -215,25 +216,19 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
       recognition.start();
     } catch {
       setListening(false);
-      setVoiceNote('Could not start voice recognition. Please type your question below.');
+      setVoiceNote('Could not start voice recognition. Please type your question.');
     }
   }
 
   return (
-    <section
+    <article
       aria-label="Ask the Match AI Analyst"
-      className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 shadow-lg"
+      className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-outline bg-white/15 p-3.5 lg:h-[43%]"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-white">
-            <Sparkles className="h-4 w-4 text-emerald-400" />
-            Ask the Match
-          </h2>
-          <p className="mt-0.5 text-[11px] text-slate-400">
-            4-stage verified match analyst · Voice or text · Click any citation chip to jump
-          </p>
-        </div>
+      <header className="flex shrink-0 items-center justify-between gap-2">
+        <h2 className="font-headline text-[13px] font-semibold uppercase tracking-wider text-on-surface">
+          Ask the Match
+        </h2>
         <div className="flex items-center gap-1.5">
           {speechSynthesisSupported && (
             <>
@@ -246,21 +241,25 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
                 }}
                 aria-pressed={readAloud}
                 aria-label="Read answer aloud"
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-label text-[11px] font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion ${
                   readAloud
-                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300'
-                    : 'border-slate-700 bg-slate-950/70 text-slate-400 hover:text-slate-200'
+                    ? 'border-sunset-vermilion bg-vermilion-tint text-on-primary-container'
+                    : 'border-outline bg-transparent text-muted-meta hover:border-sunset-vermilion hover:text-on-surface'
                 }`}
               >
-                {readAloud ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
-                Read aloud
+                {readAloud ? (
+                  <Volume2 className="h-3 w-3" strokeWidth={1.5} />
+                ) : (
+                  <VolumeX className="h-3 w-3" strokeWidth={1.5} />
+                )}
+                <span>Read aloud</span>
               </button>
               {speaking && (
                 <button
                   type="button"
                   onClick={stopSpeaking}
                   aria-label="Stop speaking"
-                  className="inline-flex items-center gap-1 rounded-full border border-rose-500/60 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200"
+                  className="inline-flex items-center gap-1 rounded-full border border-wicket-crimson bg-error-container px-2 py-0.5 font-label text-[11px] font-semibold text-on-error-container"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
                   Stop
@@ -268,94 +267,100 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
               )}
             </>
           )}
-          {result && (
-            <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-              as of #{result.asOfSeq}
-            </span>
-          )}
         </div>
-      </div>
+      </header>
 
-      {/* Quick Prompt Chips */}
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        {SAMPLE_QUESTIONS.map((q) => (
+      <form onSubmit={handleFormSubmit} className="flex shrink-0 flex-col gap-1.5">
+        <div className="flex items-center gap-1 rounded-full border border-outline bg-white/25 py-1 pl-3 pr-1 focus-within:border-sunset-vermilion">
+          <label htmlFor="ask-match-question" className="sr-only">
+            Ask a factual question about the current match
+          </label>
+          <input
+            id="ask-match-question"
+            name="askMatchQuestion"
+            type="text"
+            autoComplete="off"
+            maxLength={300}
+            value={question}
+            disabled={isOffline}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder={
+              isOffline
+                ? 'Requires internet connection...'
+                : listening
+                  ? 'Listening... speak your match question'
+                  : 'Ask about wickets, strike rates, or turning points...'
+            }
+            className="min-w-0 flex-1 border-0 bg-transparent p-0 font-body text-[12px] text-on-surface placeholder:text-muted-meta focus:outline-none focus:ring-0 disabled:opacity-60"
+          />
+
           <button
-            key={q}
             type="button"
             disabled={loading || isOffline}
-            onClick={() => {
-              setQuestion(q);
-              void submitQuestion(q);
-            }}
-            className="rounded-full border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-emerald-500/60 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={handleMicToggle}
+            aria-label={listening ? 'Stop voice listening' : 'Ask by voice'}
+            aria-pressed={listening}
+            title={listening ? 'Stop listening' : 'Ask by voice'}
+            className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion disabled:cursor-not-allowed disabled:opacity-50 ${
+              listening
+                ? 'animate-pulse border-wicket-crimson bg-wicket-crimson text-white'
+                : 'border-outline bg-transparent text-on-surface hover:border-sunset-vermilion hover:text-vermilion-deep'
+            }`}
           >
-            {q}
+            {listening ? (
+              <MicOff className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <Mic className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
           </button>
-        ))}
-      </div>
 
-      <form onSubmit={handleFormSubmit} className="mt-3 flex gap-2">
-        <input
-          id="ask-match-question"
-          name="askMatchQuestion"
-          type="text"
-          autoComplete="off"
-          aria-label="Ask a factual question about the current match"
-          maxLength={300}
-          value={question}
-          disabled={isOffline}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder={
-            isOffline
-              ? 'Requires internet connection...'
-              : listening
-                ? 'Listening... speak your match question'
-                : 'Ask about score, batters, overs, wickets...'
-          }
-          className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
-        />
+          <button
+            type="submit"
+            disabled={loading || isOffline || question.trim().length < 2}
+            aria-label="Submit match question"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary bg-primary text-on-primary transition-colors duration-150 hover:bg-vermilion-deep focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </button>
+        </div>
 
-        <button
-          type="button"
-          disabled={loading || isOffline}
-          onClick={handleMicToggle}
-          aria-label={listening ? 'Stop voice listening' : 'Ask by voice'}
-          aria-pressed={listening}
-          title={listening ? 'Stop listening' : 'Ask by voice'}
-          className={`inline-flex items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 ${
-            listening
-              ? 'animate-pulse border-rose-400 bg-rose-600 text-white shadow-lg shadow-rose-500/30'
-              : 'border-slate-700 bg-slate-800/90 text-slate-200 hover:border-emerald-500/60 hover:text-emerald-200'
-          }`}
-        >
-          {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-        </button>
-
-        <button
-          type="submit"
-          disabled={loading || isOffline || question.trim().length < 2}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Search className="h-3.5 w-3.5" />
-          {loading ? 'Checking...' : 'Ask'}
-        </button>
+        {/* Quick-Prompt Hairline Chips */}
+        <div className="flex flex-wrap items-center gap-1">
+          {QUICK_PROMPTS.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              disabled={loading || isOffline}
+              onClick={() => {
+                setQuestion(chip.query);
+                void submitQuestion(chip.query);
+              }}
+              className="rounded-full border border-outline bg-transparent px-2.5 py-0.5 font-label text-[11px] font-medium text-body-ink transition-colors duration-150 hover:border-sunset-vermilion hover:text-vermilion-deep disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
       </form>
 
       {isOffline && (
-        <p className="mt-2 text-[11px] text-amber-300/90">
+        <p className="shrink-0 font-body text-[11px] text-vermilion-deep">
           Requires internet connection — Ask the Match resumes automatically once back online.
         </p>
       )}
 
       {listening && (
-        <p role="status" className="mt-2 flex items-center gap-1.5 text-xs font-medium text-rose-300">
-          <span className="h-2 w-2 animate-ping rounded-full bg-rose-400" />
+        <p
+          role="status"
+          className="flex shrink-0 items-center gap-1.5 font-label text-[11px] font-medium text-wicket-crimson"
+        >
+          <span className="h-2 w-2 animate-ping rounded-full bg-wicket-crimson" />
           Listening... speak your match question
         </p>
       )}
 
       {voiceNote && (
-        <p role="status" className="mt-2 text-[11px] text-amber-300">
+        <p role="status" className="shrink-0 font-body text-[11px] text-vermilion-deep">
           {voiceNote}
         </p>
       )}
@@ -363,69 +368,95 @@ export function AskMatch({ matchId, isOffline = false, onCitationClick }: AskMat
       {error && (
         <div
           role="alert"
-          className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          className="shrink-0 rounded-lg border border-error bg-error-container px-2.5 py-1.5 font-body text-[11.5px] text-on-error-container"
         >
           {error}
         </div>
       )}
 
-      {result && (
-        <div
-          className={`mt-3 rounded-xl border p-3 ${
-            result.status === 'answered'
-              ? 'border-emerald-500/30 bg-emerald-500/10'
-              : 'border-amber-500/35 bg-amber-500/10'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-              {result.status === 'answered' ? (
-                <>
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                  <span className="text-emerald-300">Verified Match Answer</span>
-                </>
-              ) : (
-                <>
-                  <AlertCircle className="h-3.5 w-3.5 text-amber-400" />
-                  <span className="text-amber-300">Insufficient Match Evidence</span>
-                </>
-              )}
-            </div>
-            {speechSynthesisSupported && (
-              <button
-                type="button"
-                onClick={() => (speaking ? stopSpeaking() : speakText(result.answer))}
-                aria-label={speaking ? 'Stop reading answer' : 'Speak verified answer'}
-                className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-300 hover:text-white"
-              >
-                {speaking ? <Square className="h-2.5 w-2.5" /> : <Volume2 className="h-3 w-3" />}
-                {speaking ? 'Stop' : 'Speak'}
-              </button>
-            )}
+      {/* Verified Answer Display Box (internally scrollable) */}
+      <div className="hairline-scroll flex min-h-0 flex-1 flex-col justify-start gap-2 overflow-y-auto rounded-[6px] border border-outline-variant bg-white/15 p-2.5">
+        {loading ? (
+          <div className="space-y-2 py-1">
+            <div className="h-4 w-32 animate-pulse rounded-full bg-outline-variant/60" />
+            <div className="h-3 w-full animate-pulse rounded bg-outline-variant/50" />
+            <div className="h-3 w-3/4 animate-pulse rounded bg-outline-variant/50" />
           </div>
-
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-100">{result.answer}</p>
-
-          {result.citations.length > 0 && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                Citations:
+        ) : result ? (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-label text-[11px] font-medium ${
+                  result.status === 'answered'
+                    ? 'border-success bg-success-container text-on-success-container'
+                    : 'border-sunset-vermilion/60 bg-vermilion-tint text-on-primary-container'
+                }`}
+              >
+                {result.status === 'answered' ? (
+                  <>
+                    <CheckCircle2 className="h-3 w-3" />
+                    Verified Match Answer
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="h-3 w-3" />
+                    Insufficient Match Evidence
+                  </>
+                )}
               </span>
-              {result.citations.map((cite) => (
-                <button
-                  key={cite.seq}
-                  type="button"
-                  title={cite.summary}
-                  onClick={() => onCitationClick(cite.seq)}
-                  className="rounded-md border border-emerald-400/50 bg-slate-950/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                >
-                  {cite.label}
-                </button>
-              ))}
+
+              <div className="flex items-center gap-2">
+                {speechSynthesisSupported && (
+                  <button
+                    type="button"
+                    onClick={() => (speaking ? stopSpeaking() : speakText(result.answer))}
+                    aria-label={speaking ? 'Stop reading answer' : 'Speak verified answer'}
+                    className="inline-flex items-center gap-1 font-label text-[10.5px] font-medium text-muted-meta hover:text-on-surface"
+                  >
+                    {speaking ? (
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                    ) : (
+                      <Volume2 className="h-3 w-3" />
+                    )}
+                    {speaking ? 'Stop' : 'Speak'}
+                  </button>
+                )}
+                <span className="font-mono text-[10.5px] text-muted-meta tabular-nums">
+                  #{result.asOfSeq}
+                  {latencySec ? ` · ${latencySec}` : ''}
+                </span>
+              </div>
             </div>
-          )}
-        </div>
-      )}
-    </section>
+
+            <p className="font-body text-[12px] leading-[17px] text-body-ink">{result.answer}</p>
+
+            {result.citations.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {result.citations.map((cite, idx) => (
+                  <button
+                    key={cite.seq}
+                    type="button"
+                    title={cite.summary}
+                    onClick={() => onCitationClick(cite.seq)}
+                    className={`rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sunset-vermilion ${
+                      idx === 0
+                        ? 'border-sunset-vermilion/60 bg-vermilion-tint text-on-primary-container hover:border-sunset-vermilion'
+                        : 'border-outline bg-transparent text-muted-meta hover:border-sunset-vermilion hover:text-vermilion-deep'
+                    }`}
+                  >
+                    {cite.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="font-body text-[12px] leading-[17px] text-muted-meta">
+            Ask by voice or text — every stat is verified against live Neon match records with
+            clickable <span className="font-mono text-on-surface">Ov X.Y · #seq</span> citations.
+          </p>
+        )}
+      </div>
+    </article>
   );
 }

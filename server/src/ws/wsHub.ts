@@ -653,12 +653,42 @@ export class WsHub {
       this.heartbeatTimer = null;
     }
 
+    const openSockets: WebSocket[] = [];
     for (const clients of this.rooms.values()) {
       for (const client of clients) {
-        client.ws.terminate();
+        if (client.ws.readyState === WebSocket.OPEN) {
+          openSockets.push(client.ws);
+          client.ws.close(1001, 'Server shutting down');
+        } else {
+          client.ws.terminate();
+        }
       }
     }
     this.rooms.clear();
+
+    if (openSockets.length > 0) {
+      await new Promise<void>((resolve) => {
+        let remaining = openSockets.length;
+        const timer = setTimeout(() => {
+          for (const ws of openSockets) {
+            if (ws.readyState !== WebSocket.CLOSED) {
+              ws.terminate();
+            }
+          }
+          resolve();
+        }, 150);
+
+        for (const ws of openSockets) {
+          ws.once('close', () => {
+            remaining -= 1;
+            if (remaining <= 0) {
+              clearTimeout(timer);
+              resolve();
+            }
+          });
+        }
+      });
+    }
 
     if (this.wss) {
       await new Promise<void>((resolve) => {

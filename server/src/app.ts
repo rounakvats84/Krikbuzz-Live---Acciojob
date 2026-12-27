@@ -36,6 +36,17 @@ export function createAppServer(options: CreateServerOptions = {}): ServerBundle
   const seedOnStart = options.seedOnStart ?? true;
 
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Baseline HTTP security headers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
   const wsHub = new WsHub(options.wsHubOptions);
   const demoSimulator = new DemoSimulator({
     wsHub,
@@ -44,31 +55,35 @@ export function createAppServer(options: CreateServerOptions = {}): ServerBundle
   });
 
   const allowedOrigins = env.CORS_ORIGIN.split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter((o) => o.length > 0 && (env.NODE_ENV !== 'production' || o !== '*'));
 
   app.use(
     cors({
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        const normalized = origin.trim().replace(/\/+$/, '');
+        if (
+          (env.NODE_ENV !== 'production' && allowedOrigins.includes('*')) ||
+          allowedOrigins.includes(normalized)
+        ) {
           return callback(null, true);
         }
         // Allow local 127.0.0.1 / localhost interchangeably in dev/test
         if (
           env.NODE_ENV !== 'production' &&
-          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)
         ) {
           return callback(null, true);
         }
-        return callback(new Error(`CORS origin not allowed: ${origin}`));
+        return callback(null, false);
       },
       credentials: false,
       allowedHeaders: ['Content-Type', 'Authorization'],
     })
   );
 
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '100kb' }));
 
   app.use(
     '/api',
@@ -98,7 +113,7 @@ export function createAppServer(options: CreateServerOptions = {}): ServerBundle
 
     const boundPort = await new Promise<number>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(port, () => {
+      server.listen(port, '0.0.0.0', () => {
         server.off('error', reject);
         const addr = server.address();
         const actualPort = typeof addr === 'object' && addr ? addr.port : port;

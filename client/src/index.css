@@ -1,21 +1,165 @@
 @import "tailwindcss";
 
-@keyframes highlightPulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75);
-    border-color: rgb(52, 211, 153);
-    background-color: rgba(16, 185, 129, 0.22);
+@theme {
+  --color-pearl-silver: #ECEFF3;
+  --color-silver-mist: #E2E6EC;
+  --color-sunset-vermilion: #E85A3C;
+  --color-vermilion-soft: #F28B6B;
+  --color-vermilion-deep: #AE3117;
+  --color-vermilion-tint: #FFEDE9;
+  --color-metallic-hairline: #C2C9D4;
+  --color-ink-charcoal: #161A20;
+  --color-body-ink: #2B3340;
+  --color-muted-meta: #525B6A;
+  --color-muted-slate: #5C6472;
+  --color-wicket-crimson: #C93B4B;
+  --color-extra-violet: #6D5BD0;
+  --color-calm-slate: #8A94A6;
+
+  --color-surface: #ECEFF3;
+  --color-on-surface: #161A20;
+  --color-surface-variant: #E2E6EC;
+  --color-on-surface-variant: #49505C;
+  --color-primary: #AE3117;
+  --color-on-primary: #FFFFFF;
+  --color-primary-container: #FFEDE9;
+  --color-on-primary-container: #640E00;
+  --color-outline: #C2C9D4;
+  --color-outline-variant: #D4DAE2;
+
+  --color-success: #166534;
+  --color-on-success: #FFFFFF;
+  --color-success-container: #DCFCE7;
+  --color-on-success-container: #14532D;
+  --color-error: #BA1A1A;
+  --color-on-error: #FFFFFF;
+  --color-error-container: #FFEDEA;
+  --color-on-error-container: #690005;
+
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-headline: "Space Grotesk", system-ui, sans-serif;
+  --font-title: "Space Grotesk", system-ui, sans-serif;
+  --font-body: "Instrument Sans", system-ui, sans-serif;
+  --font-label: "Instrument Sans", system-ui, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, monospace;
+}
+
+.silver-canvas {
+  background: radial-gradient(circle at 22% 16%, #ECEFF3 0%, #E2E6EC 100%);
+}
+
+.vermilion-hero-frame {
+  border: 1.5px solid rgba(232, 90, 60, 0.52);
+  box-shadow: 0 0 0 3px rgba(232, 90, 60, 0.08);
+}
+
+.vermilion-clip-frame {
+  border: 1.5px solid rgba(232, 90, 60, 0.58);
+  box-shadow: 0 0 16px rgba(232, 90, 60, 0.14);
+}
+
+.hairline-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.hairline-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hairline-scroll::-webkit-scrollbar-thumb {
+  background: rgba(194, 201, 212, 0.8);
+  border-radius: 9999px;
+}
+
+@keyframes batSwing {
+  0%,
+  100% {
+    transform: rotate(-18deg);
   }
-  70% {
-    box-shadow: 0 0 0 10px rgba(16, 185, 129, 0);
-    border-color: rgb(52, 211, 153);
-    background-color: rgba(16, 185, 129, 0.14);
+  38% {
+    transform: rotate(34deg);
+  }
+  55% {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes ballFlight {
+  0% {
+    transform: translate(62px, 14px) scale(0.85);
+    opacity: 0.25;
+  }
+  38% {
+    transform: translate(0px, 2px) scale(1);
+    opacity: 1;
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+    transform: translate(-74px, -38px) scale(0.7);
+    opacity: 0;
+  }
+}
+
+@keyframes impactRing {
+  0%,
+  34% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  42% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  70%,
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.animate-bat {
+  transform-box: fill-box;
+  transform-origin: 85% 15%;
+  animation: batSwing 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-ball {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ballFlight 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-impact {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: impactRing 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes highlightPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(232, 90, 60, 0.55);
+    border-color: #E85A3C;
+    background-color: rgba(255, 237, 233, 0.9);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(232, 90, 60, 0);
+    border-color: #E85A3C;
+    background-color: rgba(255, 237, 233, 0.65);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(232, 90, 60, 0);
   }
 }
 
 .ball-citation-highlight {
   animation: highlightPulse 2.2s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bat,
+  .animate-ball,
+  .animate-impact,
+  .ball-citation-highlight {
+    animation: none !important;
+  }
 }

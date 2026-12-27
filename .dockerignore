@@ -1,0 +1,23 @@
+# Exclude local secrets, build outputs, node_modules, and local audit files from Docker context
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+!.env.prod.example
+server/.env
+server/.env.*
+client/.env
+client/.env.*
+
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+**/coverage
+
+LOCAL_AUDIT_REPORT*.md
+stitch-export
+DESIGN.md
+*.log

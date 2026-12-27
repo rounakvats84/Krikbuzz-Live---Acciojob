@@ -4,7 +4,6 @@ import {
   Download,
   LogIn,
   LogOut,
-  Radio,
   RefreshCw,
   Shield,
   User,
@@ -52,6 +51,8 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+type MobileTab = 'feed' | 'predict' | 'chat' | 'ask';
+
 function playSubtleWicketChime(): void {
   try {
     const AudioCtx =
@@ -84,7 +85,34 @@ function getInitialMatchIdFromUrl(): string {
   }
 }
 
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    setIsDesktop(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
+}
+
+function matchChipLabel(m: MatchItem): string {
+  if (m.id === 'demo') return 'Demo T5';
+  if (m.id === 'ind-aus-t20') return 'IND vs AUS';
+  return `${m.teamA.split(' ')[0]} vs ${m.teamB.split(' ')[0]}`;
+}
+
 export default function App() {
+  const isDesktop = useIsDesktop();
+  const [mobileTab, setMobileTab] = useState<MobileTab>('feed');
+  const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
+
   const [user, setUser] = useState<AuthUser | null>(() =>
     getStoredToken() ? getStoredUser() : null
   );
@@ -181,6 +209,7 @@ export default function App() {
           const seqVal = Number.parseInt(url.searchParams.get('seq') ?? '', 10);
           if (mId) setSelectedMatchId(mId);
           if (Number.isFinite(seqVal) && seqVal > 0) {
+            setMobileTab('feed');
             setHighlightedSeq(seqVal);
           }
         } catch {
@@ -250,7 +279,6 @@ export default function App() {
 
   const loadMatchSnapshot = useCallback(
     async (matchId: string, opts: { showSpinner?: boolean } = {}) => {
-      // Immediately render cached offline snapshot if available (zero blank screen on offline reload!)
       const hasCached = hydrateFromOfflineSnapshot(matchId);
       if (opts.showSpinner && !hasCached) {
         setLoading(true);
@@ -262,8 +290,6 @@ export default function App() {
         return hasCached;
       }
 
-      // Probe uncached /api/health to detect true network-offline reloads even when
-      // Service Worker serves cached /api/matches* responses or navigator.onLine stays true.
       const healthProbePromise = fetch(`${getApiBaseUrl()}/api/health`, {
         cache: 'no-store',
       })
@@ -286,7 +312,6 @@ export default function App() {
         setAllTimeLeaderboard(lbRes.allTimeEntries ?? primaryLb);
         setChatMessages(chatRes.messages);
 
-        // Guard against slow HTTP snapshots overwriting newer live WebSocket balls/match state
         const isStaleSnapshot =
           liveWsSeqRef.current > 0 && ballsRes.lastSeq < liveWsSeqRef.current;
 
@@ -398,6 +423,7 @@ export default function App() {
       void refreshPredictions(selectedMatchId);
     } else if (!user) {
       setPredictions([]);
+      setAdminDrawerOpen(false);
     }
   }, [user, selectedMatchId, isOffline, refreshPredictions]);
 
@@ -443,7 +469,6 @@ export default function App() {
             lastSeqRef.current = 0;
             liveWsSeqRef.current = 0;
             setBalls([]);
-            // Preserve pre-submitted predictions for the newly active cycle (never wipe lookahead picks!)
             setPredictions((prev) => prev.filter((p) => p.cycle >= frame.cycle));
             showToast(frame.message || 'New match in progress', 'amber');
             void refreshLeaderboard(selectedMatchId);
@@ -454,12 +479,10 @@ export default function App() {
           }
 
           case 'ball': {
-            // Defensive duplicate guard: ignore any ball with seq <= lastSeq
             if (frame.ball.seq <= lastSeqRef.current) {
               return;
             }
 
-            // Scenario A: Detect mid-stream or mid-reconnect match cycle rollover
             const prevCycle = activeCycleRef.current;
             const rolledOver = prevCycle > 0 && frame.ball.cycle !== prevCycle;
 
@@ -472,7 +495,6 @@ export default function App() {
               prev.map((m) => (m.id === frame.match.id ? frame.match : m))
             );
 
-            // In-Tab Wicket Alert Fallback (Bonus 1)
             if (frame.ball.isWicket && inTabAlertsRef.current && !meta.isReconnectReplay) {
               const code = formatBallCode(frame.ball);
               const mode = (frame.ball.wicketType ?? 'out').replace(/_/g, ' ');
@@ -486,7 +508,6 @@ export default function App() {
             if (rolledOver) {
               showToast('Previous match finished · New match started', 'amber');
               setBalls([frame.ball]);
-              // Keep pre-submitted predictions for the new cycle seamlessly — zero reload flicker!
               setPredictions((prev) => prev.filter((p) => p.cycle >= frame.ball.cycle));
               if (getStoredToken()) {
                 void refreshPredictions(selectedMatchId);
@@ -591,14 +612,28 @@ export default function App() {
     clearAuthSession();
     setUser(null);
     setPredictions([]);
+    setAdminDrawerOpen(false);
     showToast('Signed out · Continuing in guest live view', 'amber');
   }
 
   function handleCitationClick(seq: number) {
+    // On mobile, automatically jump to the Feed tab before scrolling/highlighting #ball-seq-<seq>
+    if (!isDesktop) {
+      setMobileTab('feed');
+    }
     setHighlightedSeq(null);
     window.setTimeout(() => {
       setHighlightedSeq(seq);
-    }, 10);
+    }, isDesktop ? 15 : 65);
+  }
+
+  function handlePredictionCreated(pred: PredictionItem) {
+    setPredictions((prev) => {
+      const filtered = prev.filter((p) => p.id !== pred.id);
+      return [...filtered, pred].sort(
+        (a, b) => a.cycle - b.cycle || a.innings - b.innings || a.over - b.over
+      );
+    });
   }
 
   async function handleInstallApp() {
@@ -620,111 +655,465 @@ export default function App() {
       })
     : null;
 
+  const effectiveConnectionStatus: ConnectionStatus = isOffline ? 'reconnecting' : connectionStatus;
+
+  const offlineBanner = isOffline ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-sunset-vermilion/40 bg-vermilion-tint/90 px-4 py-1.5 font-body text-[11.5px] font-medium text-on-primary-container"
+    >
+      <div className="flex items-center gap-1.5">
+        <WifiOff className="h-3.5 w-3.5 shrink-0 text-vermilion-deep" />
+        <span>
+          <strong>Offline Mode</strong> · Showing cached scorecard
+          {lastSyncedMeta.ballCode
+            ? ` (Last synced at Ov ${lastSyncedMeta.ballCode}${formattedSyncTime ? ` · ${formattedSyncTime}` : ''})`
+            : ''}
+        </span>
+      </div>
+      <span className="font-mono text-[10.5px] text-vermilion-deep">
+        Live actions resume automatically when online
+      </span>
+    </div>
+  ) : null;
+
+  const loadErrorBanner =
+    loadError && !activeMatch && !isOffline ? (
+      <div
+        role="alert"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-error/40 bg-error-container px-4 py-1.5 font-body text-[11.5px] text-on-error-container"
+      >
+        <div className="flex items-center gap-1.5">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadMatchSnapshot(selectedMatchId, { showSpinner: true })}
+          className="inline-flex items-center gap-1 rounded-full border border-error bg-white/60 px-2.5 py-0.5 font-label text-[11px] font-semibold text-on-error-container"
+        >
+          <RefreshCw className="h-3 w-3" />
+          Retry
+        </button>
+      </div>
+    ) : null;
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Top Navbar */}
-      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-slate-950 shadow-lg shadow-emerald-500/20">
-              <Radio className="h-5 w-5" />
-            </div>
-            <div>
+    <div className="silver-canvas text-on-surface font-body antialiased">
+      {isDesktop ? (
+        /* ================= DESKTOP 1440×900 SINGLE-VIEWPORT 100vh LAYOUT ================= */
+        <div className="flex h-screen flex-col overflow-hidden">
+          {/* SLIM TOP BAR (52px) */}
+          <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-outline bg-white/15 px-5">
+            <div className="flex items-center gap-4">
               <div className="flex items-center gap-2">
-                <span className="text-base font-black tracking-tight text-white">
-                  Krikbuzz Live
-                </span>
-                <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                  AI Cricket
+                <span
+                  role="status"
+                  aria-label="Live broadcast active"
+                  className="inline-block h-2 w-2 animate-pulse rounded-full bg-sunset-vermilion"
+                />
+                <span className="font-headline text-[16px] font-semibold tracking-tight text-on-surface">
+                  KRIKBUZZ LIVE
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">
-                Real-time ball stream · Predictions · Grounded AI Analyst
-              </p>
+
+              {matches.length > 1 && (
+                <div
+                  className="flex items-center gap-1 rounded-full border border-outline bg-white/15 p-0.5"
+                  role="group"
+                  aria-label="Match Switcher"
+                >
+                  {matches.map((m) => {
+                    const active = selectedMatchId === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSelectedMatchId(m.id)}
+                        className={`rounded-full border px-3 py-0.5 font-label text-[12px] font-medium transition-colors duration-150 ${
+                          active
+                            ? 'border-sunset-vermilion bg-vermilion-tint text-on-primary-container'
+                            : 'border-transparent text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        {matchChipLabel(m)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Match Switcher */}
-            {matches.length > 1 && (
-              <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                {matches.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setSelectedMatchId(m.id)}
-                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                      selectedMatchId === m.id
-                        ? 'bg-emerald-600 text-white shadow'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {m.id === 'demo'
-                      ? 'Live Demo'
-                      : m.teamA.split(' ')[0] + ' vs ' + m.teamB.split(' ')[0]}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Bonus 2: PWA Install App Button (appears when beforeinstallprompt fires) */}
-            {installPrompt && (
-              <button
-                type="button"
-                onClick={() => void handleInstallApp()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Install App
-              </button>
-            )}
-
-            {/* Bonus 1: Wicket Push Alerts Toggle */}
-            <WicketAlertsButton
-              matchId={selectedMatchId}
-              isOffline={isOffline}
-              inTabAlertsEnabled={inTabAlertsEnabled}
-              onToggleInTabAlerts={setInTabAlertsEnabled}
-              onNotice={showToast}
-            />
-
-            {/* Auth Controls */}
-            {user ? (
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200">
-                  {user.role === 'admin' ? (
-                    <Shield className="h-3.5 w-3.5 text-amber-400" />
-                  ) : (
-                    <User className="h-3.5 w-3.5 text-emerald-400" />
-                  )}
-                  {user.name}
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-400">
-                    {user.role}
-                  </span>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-outline bg-transparent px-3 py-1 font-mono text-[11.5px] text-on-surface-variant">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    effectiveConnectionStatus === 'live'
+                      ? 'bg-success'
+                      : 'animate-pulse bg-sunset-vermilion'
+                  }`}
+                />
+                <span>
+                  {effectiveConnectionStatus === 'live'
+                    ? 'Live Stream'
+                    : effectiveConnectionStatus === 'reconnecting'
+                      ? 'Reconnecting...'
+                      : 'Connecting...'}
                 </span>
+              </span>
+
+              <WicketAlertsButton
+                matchId={selectedMatchId}
+                isOffline={isOffline}
+                inTabAlertsEnabled={inTabAlertsEnabled}
+                onToggleInTabAlerts={setInTabAlertsEnabled}
+                onNotice={showToast}
+              />
+
+              {installPrompt && (
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  aria-label="Sign out"
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white"
+                  onClick={() => void handleInstallApp()}
+                  className="inline-flex items-center gap-1 rounded-full border border-outline bg-transparent px-3 py-1 font-label text-[12px] font-medium text-on-surface transition-colors duration-150 hover:border-sunset-vermilion hover:text-vermilion-deep"
                 >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Sign Out</span>
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.35} />
+                  <span>Install</span>
                 </button>
+              )}
+
+              {user?.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => setAdminDrawerOpen(true)}
+                  aria-label="Open Admin Match Simulator"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-sunset-vermilion bg-vermilion-tint px-3 py-1 font-label text-[12px] font-semibold text-on-primary-container transition-colors duration-150 hover:bg-sunset-vermilion/20"
+                >
+                  <Shield className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Admin Sim</span>
+                </button>
+              )}
+
+              {user ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-outline bg-white/25 px-3 py-1 font-label text-[12px] font-medium text-on-surface">
+                    {user.role === 'admin' ? (
+                      <Shield className="h-3.5 w-3.5 text-vermilion-deep" strokeWidth={1.5} />
+                    ) : (
+                      <User className="h-3.5 w-3.5 text-vermilion-deep" strokeWidth={1.5} />
+                    )}
+                    <span>{user.name}</span>
+                    <span className="rounded-full border border-outline px-1.5 font-mono text-[9.5px] uppercase text-muted-meta">
+                      {user.role}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    aria-label="Sign out"
+                    className="inline-flex items-center gap-1 rounded-full border border-outline bg-transparent px-2.5 py-1 font-label text-[12px] font-medium text-muted-meta transition-colors duration-150 hover:border-sunset-vermilion hover:text-vermilion-deep"
+                  >
+                    <LogOut className="h-3.5 w-3.5" strokeWidth={1.35} />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-sunset-vermilion/70 bg-sunset-vermilion/10 px-4 py-1 font-label text-[12px] font-semibold text-vermilion-deep transition-colors duration-150 hover:border-sunset-vermilion hover:bg-sunset-vermilion/20"
+                >
+                  <LogIn className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Sign In / Join</span>
+                </button>
+              )}
+            </div>
+          </header>
+
+          {offlineBanner}
+          {loadErrorBanner}
+
+          {/* MAIN 64% / 36% BROADCAST VIEWPORT */}
+          <main className="grid min-h-0 flex-1 grid-cols-[64fr_36fr] overflow-hidden">
+            {/* LEFT + CENTER BROADCAST ZONE (64%) */}
+            <section className="flex min-h-0 flex-col gap-3 overflow-hidden p-3.5">
+              <Scoreboard
+                variant="desktop"
+                match={activeMatch}
+                balls={balls}
+                latestBall={latestBall}
+                connectionStatus={effectiveConnectionStatus}
+                loading={loading}
+                onCitationClick={handleCitationClick}
+              />
+
+              {/* BOTTOM SPLIT ROW (55% Feed / 45% Predictions + Leaderboard) */}
+              <div className="grid min-h-0 flex-1 grid-cols-[55fr_45fr] gap-3 overflow-hidden">
+                <BallFeed
+                  balls={balls}
+                  match={activeMatch}
+                  highlightedSeq={highlightedSeq}
+                  loading={loading}
+                />
+
+                <div className="flex min-h-0 flex-col gap-3 overflow-hidden">
+                  <Predictions
+                    match={activeMatch}
+                    user={user}
+                    predictions={predictions}
+                    isOffline={isOffline}
+                    onPredictionCreated={handlePredictionCreated}
+                    onOpenAuth={() => setAuthModalOpen(true)}
+                  />
+                  <Leaderboard
+                    entries={leaderboard}
+                    cycleEntries={cycleLeaderboard}
+                    allTimeEntries={allTimeLeaderboard}
+                    currentUserId={user?.id}
+                    loading={loading}
+                  />
+                </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow transition hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                Sign In / Join
-              </button>
-            )}
-          </div>
+            </section>
+
+            {/* RIGHT LIVE INTERACTION RAIL (36%): Ask AI + Live Fan Chat */}
+            <aside className="flex min-h-0 flex-col gap-3 overflow-hidden border-l border-outline bg-white/10 p-3.5">
+              <AskMatch
+                matchId={selectedMatchId}
+                isOffline={isOffline}
+                onCitationClick={handleCitationClick}
+              />
+              <Chat
+                matchId={selectedMatchId}
+                user={user}
+                messages={chatMessages}
+                loading={loading}
+                isOffline={isOffline}
+                onOpenAuth={() => setAuthModalOpen(true)}
+              />
+            </aside>
+          </main>
         </div>
-      </header>
+      ) : (
+        /* ================= MOBILE 390×844 STICKY SCOREBOARD + 4-TAB LAYOUT ================= */
+        <div className="mx-auto flex min-h-screen w-full max-w-[480px] flex-col overflow-x-clip">
+          {/* STICKY TOP BAR + COMPACT SCOREBOARD + 4-TAB PILL SWITCHER */}
+          <div className="silver-canvas sticky top-0 z-30 flex flex-col gap-2 border-b border-outline px-3 pb-2.5 pt-2">
+            <header className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <span
+                  role="status"
+                  aria-label="Live broadcast active"
+                  className="inline-block h-2 w-2 animate-pulse rounded-full bg-sunset-vermilion"
+                />
+                <span className="font-headline text-[13px] font-semibold tracking-tight text-on-surface">
+                  KRIKBUZZ LIVE
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {matches.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = matches.findIndex((m) => m.id === selectedMatchId);
+                      const next = matches[(idx + 1) % matches.length];
+                      if (next) setSelectedMatchId(next.id);
+                    }}
+                    className="rounded-full border border-sunset-vermilion bg-vermilion-tint px-2 py-0.5 font-label text-[11px] font-medium text-on-primary-container"
+                  >
+                    {activeMatch ? matchChipLabel(activeMatch) : 'Demo T5'}
+                  </button>
+                )}
+
+                <WicketAlertsButton
+                  matchId={selectedMatchId}
+                  isOffline={isOffline}
+                  inTabAlertsEnabled={inTabAlertsEnabled}
+                  compact
+                  onToggleInTabAlerts={setInTabAlertsEnabled}
+                  onNotice={showToast}
+                />
+
+                {user?.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminDrawerOpen(true)}
+                    aria-label="Open Admin Match Simulator"
+                    className="inline-flex h-7 items-center gap-1 rounded-full border border-sunset-vermilion bg-vermilion-tint px-2 font-label text-[11px] font-semibold text-on-primary-container"
+                  >
+                    <Shield className="h-3 w-3" />
+                    Sim
+                  </button>
+                )}
+
+                {user ? (
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    aria-label="Sign out"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-outline bg-transparent text-on-surface"
+                  >
+                    <LogOut className="h-3.5 w-3.5" strokeWidth={1.35} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    aria-label="Sign In or Join"
+                    className="inline-flex h-7 items-center rounded-full border border-sunset-vermilion/70 bg-sunset-vermilion/10 px-2.5 font-label text-[11px] font-semibold text-vermilion-deep"
+                  >
+                    Sign In
+                  </button>
+                )}
+              </div>
+            </header>
+
+            {isOffline && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-1.5 rounded-lg border border-sunset-vermilion/50 bg-vermilion-tint px-2.5 py-1 font-body text-[11px] font-medium text-on-primary-container"
+              >
+                <WifiOff className="h-3.5 w-3.5 shrink-0 text-vermilion-deep" />
+                <span className="truncate">
+                  <strong>Offline Mode</strong> · Cached scorecard
+                  {lastSyncedMeta.ballCode ? ` (Ov ${lastSyncedMeta.ballCode})` : ''}
+                </span>
+              </div>
+            )}
+
+            <Scoreboard
+              variant="mobile"
+              match={activeMatch}
+              balls={balls}
+              latestBall={latestBall}
+              connectionStatus={effectiveConnectionStatus}
+              loading={loading}
+              onCitationClick={handleCitationClick}
+            />
+
+            {/* 4-Tab Pill Switcher (Feed, Predict, Chat, Ask AI) */}
+            <div
+              role="tablist"
+              aria-label="Mobile match views"
+              className="grid grid-cols-4 gap-1 rounded-full border border-outline bg-white/15 p-1"
+            >
+              {(
+                [
+                  { id: 'feed', label: 'Feed' },
+                  { id: 'predict', label: 'Predict' },
+                  { id: 'chat', label: 'Chat' },
+                  { id: 'ask', label: 'Ask AI' },
+                ] as const
+              ).map((tab) => {
+                const active = mobileTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    id={`m-tab-${tab.id}`}
+                    aria-selected={active}
+                    aria-controls={`m-panel-${tab.id}`}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setMobileTab(tab.id)}
+                    className={`rounded-full border py-1 font-label text-[12px] font-medium transition-colors duration-150 ${
+                      active
+                        ? 'border-sunset-vermilion bg-vermilion-tint text-on-primary-container'
+                        : 'border-transparent text-muted-meta hover:text-on-surface'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {loadErrorBanner}
+
+          {/* MOBILE ACTIVE TAB PANEL */}
+          <main className="flex flex-1 flex-col gap-3 p-3">
+            {mobileTab === 'feed' && (
+              <section
+                id="m-panel-feed"
+                role="tabpanel"
+                aria-labelledby="m-tab-feed"
+                className="flex flex-1 flex-col gap-3"
+              >
+                <BallFeed
+                  balls={balls}
+                  match={activeMatch}
+                  highlightedSeq={highlightedSeq}
+                  loading={loading}
+                  onCitationClick={handleCitationClick}
+                  showMobileRecap
+                />
+              </section>
+            )}
+
+            {mobileTab === 'predict' && (
+              <section
+                id="m-panel-predict"
+                role="tabpanel"
+                aria-labelledby="m-tab-predict"
+                className="flex flex-col gap-3"
+              >
+                <Predictions
+                  match={activeMatch}
+                  user={user}
+                  predictions={predictions}
+                  isOffline={isOffline}
+                  onPredictionCreated={handlePredictionCreated}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                />
+                <Leaderboard
+                  entries={leaderboard}
+                  cycleEntries={cycleLeaderboard}
+                  allTimeEntries={allTimeLeaderboard}
+                  currentUserId={user?.id}
+                  loading={loading}
+                />
+              </section>
+            )}
+
+            {mobileTab === 'chat' && (
+              <section
+                id="m-panel-chat"
+                role="tabpanel"
+                aria-labelledby="m-tab-chat"
+                className="flex flex-1 flex-col"
+              >
+                <Chat
+                  matchId={selectedMatchId}
+                  user={user}
+                  messages={chatMessages}
+                  loading={loading}
+                  isOffline={isOffline}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                />
+              </section>
+            )}
+
+            {mobileTab === 'ask' && (
+              <section
+                id="m-panel-ask"
+                role="tabpanel"
+                aria-labelledby="m-tab-ask"
+                className="flex flex-1 flex-col"
+              >
+                <AskMatch
+                  matchId={selectedMatchId}
+                  isOffline={isOffline}
+                  onCitationClick={handleCitationClick}
+                />
+              </section>
+            )}
+          </main>
+        </div>
+      )}
 
       {/* Auto-Dismissing Live Sync / Rollover / Wicket Alert Toast */}
       {toast && (
@@ -735,12 +1124,12 @@ export default function App() {
           className="fixed bottom-4 right-4 z-50"
         >
           <div
-            className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+            className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 font-label text-[12px] font-semibold shadow-lg ${
               toast.tone === 'emerald'
-                ? 'border-emerald-400/50 bg-emerald-950/90 text-emerald-200'
+                ? 'border-success bg-success-container text-on-success-container'
                 : toast.tone === 'rose'
-                  ? 'border-rose-400/60 bg-rose-950/95 text-rose-200'
-                  : 'border-amber-400/50 bg-amber-950/90 text-amber-200'
+                  ? 'border-wicket-crimson bg-error-container text-on-error-container'
+                  : 'border-sunset-vermilion bg-vermilion-tint text-on-primary-container'
             }`}
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -749,118 +1138,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Responsive Content Grid */}
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-5">
-        {/* Bonus 2: Persistent Offline PWA Cached Scorecard Banner */}
-        {isOffline && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/50 bg-amber-500/15 px-4 py-3 text-xs font-medium text-amber-100"
-          >
-            <div className="flex items-center gap-2">
-              <WifiOff className="h-4 w-4 shrink-0 text-amber-300" />
-              <span>
-                <strong>Offline Mode</strong> · Showing cached scorecard
-                {lastSyncedMeta.ballCode
-                  ? ` (Last synced at Ov ${lastSyncedMeta.ballCode}${formattedSyncTime ? ` · ${formattedSyncTime}` : ''})`
-                  : ''}
-              </span>
-            </div>
-            <span className="text-[11px] text-amber-200/80">
-              Live actions resume automatically when online
-            </span>
-          </div>
-        )}
-
-        {loadError && !activeMatch && !isOffline && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
-          >
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>{loadError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void loadMatchSnapshot(selectedMatchId, { showSpinner: true })}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 transition hover:bg-amber-400"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Retry Now
-            </button>
-          </div>
-        )}
-
-        <Scoreboard
-          match={activeMatch}
-          latestBall={latestBall}
-          connectionStatus={isOffline ? 'reconnecting' : connectionStatus}
-          loading={loading}
-          onCitationClick={handleCitationClick}
+      {/* Admin Slide-Over Drawer (Admins Only) */}
+      {user?.role === 'admin' && (
+        <AdminPanel
+          open={adminDrawerOpen}
+          onClose={() => setAdminDrawerOpen(false)}
+          matches={matches}
+          activeMatchId={selectedMatchId}
+          isOffline={isOffline}
+          onSelectMatch={(id) => setSelectedMatchId(id)}
         />
-
-        {user?.role === 'admin' && (
-          <AdminPanel
-            matches={matches}
-            activeMatchId={selectedMatchId}
-            isOffline={isOffline}
-            onSelectMatch={(id) => setSelectedMatchId(id)}
-          />
-        )}
-
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Primary Column: Ask the Match + Ball Feed */}
-          <div className="space-y-5 lg:col-span-7">
-            <AskMatch
-              matchId={selectedMatchId}
-              isOffline={isOffline}
-              onCitationClick={handleCitationClick}
-            />
-            <BallFeed
-              balls={balls}
-              match={activeMatch}
-              highlightedSeq={highlightedSeq}
-              loading={loading}
-            />
-          </div>
-
-          {/* Interactive Fan Column: Predictions + Leaderboard + Chat */}
-          <div className="space-y-5 lg:col-span-5">
-            <Predictions
-              match={activeMatch}
-              user={user}
-              predictions={predictions}
-              isOffline={isOffline}
-              onPredictionCreated={(pred) =>
-                setPredictions((prev) => {
-                  const filtered = prev.filter((p) => p.id !== pred.id);
-                  return [...filtered, pred].sort(
-                    (a, b) => a.cycle - b.cycle || a.innings - b.innings || a.over - b.over
-                  );
-                })
-              }
-              onOpenAuth={() => setAuthModalOpen(true)}
-            />
-            <Leaderboard
-              entries={leaderboard}
-              cycleEntries={cycleLeaderboard}
-              allTimeEntries={allTimeLeaderboard}
-              currentUserId={user?.id}
-              loading={loading}
-            />
-            <Chat
-              matchId={selectedMatchId}
-              user={user}
-              messages={chatMessages}
-              loading={loading}
-              isOffline={isOffline}
-              onOpenAuth={() => setAuthModalOpen(true)}
-            />
-          </div>
-        </div>
-      </main>
+      )}
 
       <AuthModal
         open={authModalOpen}

@@ -45,7 +45,7 @@ async function main(): Promise<void> {
 
   const port = await bundle.start(env.PORT);
   console.log(
-    `[krikbuzz-server] Listening on http://localhost:${port} | instance=${bundle.instanceId} | demoSimulator=${env.RUN_DEMO_SIMULATOR}`
+    `[krikbuzz-server] Listening on http://0.0.0.0:${port} (local: http://localhost:${port}) | instance=${bundle.instanceId} | demoSimulator=${env.RUN_DEMO_SIMULATOR}`
   );
 
   let shuttingDown = false;
