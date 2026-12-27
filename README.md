@@ -1,151 +1,106 @@
 # Krikbuzz Live — Real-Time AI Cricket Platform
 
-**Krikbuzz Live** is a local-first, production-portable real-time cricket platform featuring an always-running 5-over live demo match, race-free WebSocket catch-up replay (`replaying → live`), over-by-over fan predictions with a strict next-up 3×3 scoring engine, Redis sliding-window rate-limited & fail-closed moderated fan chat, grounded AI commentary + **"Ask the Match"** Q&A with verifiable ball citations, auto innings summaries (G2), and horizontal multi-instance Redis Pub/Sub fan-out (G1).
+- **Live App:** https://krikbuzz-live-acciojob.vercel.app
+- **Live API Health:** https://krikbuzz-live-prod.duckdns.org/api/health
+- **Seeded Test Logins (Ready to Use):**
+  - **Fan:** `fan@krikbuzz.test` / `FanPass123!`
+  - **Admin:** `admin@krikbuzz.test` / `AdminPass123!`
 
----
-
-## Quickstart (Local Development)
-
-### Prerequisites
-- **Node.js** 20+ (tested on Node v24) & **npm**
-- **Docker** (running locally for Redis via `docker-compose.yml`)
-- **Neon Postgres** connection string (dev branch recommended for local dev)
-
-### 1. Clone & Configure Environment
-Copy the environment template and fill in your `DATABASE_URL` and optional AI provider keys:
-
-```bash
-cp .env.example .env
-cp client/.env.example client/.env
-```
-
-> **Zero-Rewrite Production Portability**: Every external dependency (Neon Postgres, Redis `redis://` or Upstash `rediss://`, OpenAI-compatible Smart/Fast/Moderation AI providers, CORS origins, `RUN_DEMO_SIMULATOR` leader toggle, and `VITE_API_URL`) is isolated behind `server/src/config/env.ts` and dedicated adapters. Switching from local Docker Redis + localhost to Upstash Redis + Railway/Vercel requires changing only `.env` values—zero code changes.
-
-### 2. Start Local Redis via Docker
-```bash
-docker compose up -d redis
-```
-*(Optional: if port `6379` is already occupied locally, set `REDIS_HOST_PORT=6380` and `REDIS_URL=redis://localhost:6380` in `.env`.)*
-
-### 3. Install Dependencies, Migrate & Seed Neon Postgres
-```bash
-npm install
-npm run db:migrate
-npm run db:seed
-```
-
-### 4. Run Backend & Frontend
-In terminal 1 (Backend on `http://localhost:4000`, WebSocket on `ws://localhost:4000/ws`):
-```bash
-npm run dev:server
-```
-
-In terminal 2 (Frontend on `http://localhost:5173`):
-```bash
-npm run dev:client
-```
-
-Open **http://localhost:5173** (including in an **Incognito** window). The live `demo` match loads immediately with zero login required and ticks smoothly every 3 seconds.
-
-### 5. Production Start & Horizontal 2-Instance Scaling (G1)
-```bash
-npm run build
-npm start   # Runs node server/dist/index.js bound to 0.0.0.0:$PORT (HTTP + raw WS)
-```
-
-To test horizontal G1 multi-instance Redis Pub/Sub fan-out locally:
-- **Instance 1 (Leader)**: `PORT=4000 RUN_DEMO_SIMULATOR=true INSTANCE_ID=inst-1 npm start`
-- **Instance 2 (Replica)**: `PORT=4001 RUN_DEMO_SIMULATOR=false INSTANCE_ID=inst-2 npm start`
-
-Clients connected to Instance 2 receive every live ball, commentary update, chat message, and leaderboard update broadcast from Instance 1 via Redis Pub/Sub (`krikbuzz:match:<id>`) with zero duplicate demo ticks.
-
-### 6. Run Verification Suite & Builds
-```bash
-npm test         # Full unit, API integration, WS replay/race, 50-client load & G1 scaling suite
-npm run typecheck
-npm run build
-```
-
----
-
-## AI Configuration Guide (`.env.example`)
-
-Krikbuzz Live never hardcodes a single LLM vendor. All AI calls go through a provider-agnostic OpenAI-compatible HTTP client (`server/src/config/ai.ts`) with optional primary-to-fallback failover on `429` / `5xx`:
-
-| Tier | Env Variables | Used For | Active Primary / Fallback Defaults |
-| --- | --- | --- | --- |
-| **1. Smart / Intelligent Model** | `LLM_SMART_BASE_URL`, `LLM_SMART_API_KEY`, `LLM_SMART_MODEL` (+ `LLM_SMART_FALLBACK_*`) | **Ask the Match** (Stage 3 JSON Q&A) & **G2 Auto Innings Summary + 3 Highlights** | Primary: `openai/gpt-oss-120b` (Groq) → Fallback: `qwen/qwen3.8-27b` (Groq) |
-| **2. Fast / Small Model** | `LLM_FAST_BASE_URL`, `LLM_FAST_API_KEY`, `LLM_FAST_MODEL` (+ `LLM_FAST_FALLBACK_*`), `COMMENTARY_COOLDOWN_MS` | Async 1-line **Ball Commentary** (4s/6s/wickets + active-viewer guard + cooldown; wickets & Admin `/simulate` bypass cooldown) & Tier 2/3 safety fallback | Provider-agnostic (e.g., NVIDIA NIM `nemotron-3.5` or Groq `openai/gpt-oss-20b` → `openai/gpt-oss-safeguard-20b`) |
-| **3. Chat & Question Moderation (Fail-Closed Layer 2 + Tier 3)** | `MODERATION_PROVIDER`, `OPENAI_MODERATION_API_KEY`, `OPENAI_MODERATION_MODEL` | Layer 2 check after ~0ms Layer 1 (`obscenity` + English explicit/sexual + Romanized Hinglish + Devanagari Hindi) | `MODERATION_PROVIDER=openai` (`omni-moderation-latest` + Tier 3 `llm-fast` gray-zone sports escalation) |
-| **4. Web Push Wicket Alerts (Bonus 1)** | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | True Web Push OS notifications on every wicket (auto-prunes 410/404 stale subscriptions) | Generate locally via `npx web-push generate-vapid-keys` (never commit private key) |
-
-> **Provider Tuning & Quota Protection**: `server/src/config/ai.ts` enforces `max_completion_tokens >= 512` (`>= 1024` for `qwen/qwen3.8-27b` JSON/Schema mode and NVIDIA NIM `integrate.api.nvidia.com` with `stream: false` and `reasoning_budget: 128`), `reasoning_effort: "low"` on Groq, preserves `openai/gpt-oss-safeguard-20b` (3 RPM free-tier cap) strictly for safety/moderation fallback, and throttles live ball commentary to high-excitement deliveries (wickets, sixes, fours with configurable `COMMENTARY_COOLDOWN_MS`, while wickets and Admin `/simulate` always bypass the cooldown).
->
-> **Offline / Zero-Key Safety**: When LLM API keys are left blank during offline testing, ball commentary, innings summaries + 3 highlights, and Ask the Match fall back cleanly to deterministic grounded templates/aggregators—while still running through the exact same **Stage 4 Deterministic Verifier**.
-
----
-
-## Seeded Test Logins (Incognito-Safe JWT Bearer Auth)
-
-Startup seeding (`server/src/db/seed.ts`) idempotently ensures two deterministic accounts and two matches (`demo` and `ind-aus-t20`) exist in Neon:
-
-| Role | Email | Password | Capabilities |
-| --- | --- | --- | --- |
-| **Fan** | `fan@krikbuzz.test` | `FanPass123!` | Over predictions, leaderboard participation, rate-limited moderated fan chat, Ask the Match |
-| **Admin** | `admin@krikbuzz.test` | `AdminPass123!` | All Fan capabilities + **Admin Match Simulator** (`POST /api/matches/:id/simulate`) |
-
-> Authentication uses `Authorization: Bearer <jwt>` headers only (stored in memory + safe `localStorage` fallback; zero third-party cookies).
+> **Incognito-Safe, Zero-Login Ready:** Open the live link in any Incognito window — the always-running `demo` match streams immediately over `wss://` with zero login required (auth uses `Authorization: Bearer` headers only, never third-party cookies).
 
 ---
 
 ## Feature Status Table
 
-| ID | Feature | Status | Notes |
-| --- | --- | --- | --- |
-| **M1** | Always-Running Live Demo Match (`demo`) | ✅ Complete | 5-over authentic cricket rules, 3 rotating curated scripts, strict 3s rhythm across live/break/completed, monotonic `last_seq` + retention sweep |
-| **M2** | Raw WebSocket Streaming & Race-Free Catch-Up Replay | ✅ Complete | Raw `ws` on `/ws?matchId=...&since=...`, Redis-first ZSET hot replay cache (`krikbuzz:balls:<id>` + `krikbuzz:meta:<id>`), `replaying → live` buffer state machine, 25s ping/pong, clean `1013`/`REPLAY_UNAVAILABLE` backoff |
-| **M3** | Over-by-Over Predictions & Live Leaderboard | ✅ Complete | Strict next-up 3×3 scoring (`10 / 3 / 0`), lock on ANY first delivery (incl. Wide/No-Ball), **Over 5 → `Inn 2 · Over 1` / `Next Match · Over 1` lookahead pre-prediction**, unique DB constraint, partial-over settlement, live `predictions_scored` & `leaderboard_update` WS sync, persistent Leaderboard points across rollovers |
-| **M4** | Rate-Limited & Fail-Closed Moderated Fan Chat | ✅ Complete | Redis Lua sliding window (`5 msgs / 10s → 429`), upgraded Layer 1 (`obscenity` + English explicit/sexual + Romanized Hinglish + Devanagari Hindi) + Layer 2 (`openai` `omni-moderation-latest` + Tier 3 `llm-fast` gray-zone escalation) fail-closed moderation (`422` never saved/broadcast) |
-| **M5** | Grounded AI Commentary & "Ask the Match" | ✅ Complete | Non-blocking async commentary with Active-Viewer guard + configurable cooldown (wickets & Admin bypass); 4-stage Ask the Match pipeline with explicit `battingTeam`/`bowlingTeam` Stage 2 & Stage 4 enforcement, standard Cricbuzz `Ov X.Y · #<seq>` clickable chips |
-| **M6** | Auth, RBAC & Admin Match Simulation | ✅ Complete | Self-contained JWT + bcryptjs in Neon `users`, strict RBAC (`401`/`403`/`201`) on `/simulate`, single-writer pipeline + per-match distributed lock, Admin-only slide-over drawer |
-| **M7** | Responsive Broadcast UI, Incognito-Safe & Documentation | ✅ Complete | Zero-login instant view, brushed-silver single-viewport desktop (`1440×900`) + sticky mobile tabs (`390×844`), 3.0s Cover Drive looping `BatterClip` (with optional `/media/batter-loop.mp4` drop-in), ARIA/keyboard support, `README.md` + `ARCHITECTURE.md` |
-| **G1** | Horizontal Multi-Instance Scaling via Redis Pub/Sub | ✅ Complete | `RUN_DEMO_SIMULATOR` toggle + Redis leader lease, cross-instance `krikbuzz:match:<id>` Pub/Sub fan-out verified by automated 2-instance test |
-| **G2** | Auto Innings Summary + 3 Grounded Highlights | ✅ Complete | Strict JSON Schema LLM summary + **exact 3 grounded highlights** with clickable `Ov X.Y · #<seq>` chips, Stage 4 verified + deterministic 3-highlight fallback |
-| **Bonus 1** | Push Notifications for Wickets (True Web Push + VAPID) | ✅ Complete | `web-push` VAPID endpoints, single-writer wicket trigger (0 G1 duplicates), 410/404 auto-prune, header Wicket Alerts toggle + Incognito/iOS hints & in-tab chime fallback |
-| **Bonus 2** | Offline PWA Scorecard (Installable + Offline Reload) | ✅ Complete | `vite-plugin-pwa` `injectManifest` unified SW (`sw.ts`), precached shell + Workbox `NetworkFirst` API cache + `localStorage` scorecard snapshot, offline banner & auto-resync |
-| **Bonus 3** | Voice "Ask the Match" (Speech-to-Text + Readback) | ✅ Complete | Web Speech API microphone input (`en-IN` / browser default, interim live transcript, auto-submit through Stage 1–4 pipeline) + optional Speech Synthesis "Read aloud" toggle |
+| ID | Feature | Status | Live Implementation Summary |
+| :---: | --- | :---: | --- |
+| **M1** | Auth, RBAC & Always-Running Demo Match | ✅ Complete | Custom JWT (`Bearer`) + `bcryptjs` in PostgreSQL, strict Admin RBAC (`401`/`403`/`201`) on `/simulate`, 3 rotating 5-over scripts with authentic 11-player batting order, monotonic `last_seq`, and automatic retention sweep |
+| **M2** | Admin Match Simulation & Broadcast UI | ✅ Complete | Single-writer delivery pipeline (`withMatchLock`) + Admin-only slide-over drawer targeting `ind-aus-t20` or `demo` with instant `wss://` broadcast |
+| **M3** | Raw WebSocket Streaming & Catch-Up Replay | ✅ Complete | Raw `ws` on `/ws?matchId=<id>&since=<seq>`, race-free `replaying → live` buffer, Redis ZSET hot replay with Postgres fallback, `1001`/`1013` close codes, and automatic backoff reconnect |
+| **M4** | Over-by-Over Predictions & Live Leaderboard | ✅ Complete | Strict next-up 3×3 matrix (`10` / `3` / `0`), lock on ANY first delivery (legal or Wide/No-Ball), unique DB lock, Over 5 lookahead (`Inn 2 · Over 1` & `Next Match · Over 1`), partial-over settlement, and rollover-safe live Leaderboard |
+| **M5** | Rate-Limited & Fail-Closed Moderated Fan Chat | ✅ Complete | Atomic Redis Lua sliding window (`5 msgs / 10s → 429`) + 3-tier fail-closed moderation (English/Hinglish/Devanagari regex → OpenAI Moderation → sports gray-zone escalation → `422`, never saved or broadcast) |
+| **M6** | Grounded AI Commentary & "Ask the Match" | ✅ Complete | 4-stage grounded Q&A pipeline with live DB fact sheet (`battingTeam`/`bowlingTeam`), Stage 4 numeric + `Ov X.Y · #<seq>` citation verifier, honest refusals, and click-to-highlight ball jump + non-blocking async commentary |
+| **M7** | Responsive Broadcast UI & Documentation | ✅ Complete | Single-viewport brushed-silver desktop (`1440×900`, `100vh`) + mobile (`390×844` sticky scoreboard + `Feed \| Predict \| Chat \| Ask AI` tabs), looping 3.0s Cover Drive animation, ARIA/keyboard hygiene, `README.md` + `ARCHITECTURE.md` |
+| **G1** | Horizontal 2-Instance WebSocket Scaling | ✅ Complete | Live in production behind Caddy round-robin (`ec2-1` leader `demoActive: true` + `ec2-2` replica `demoActive: false`) syncing all events across instances via Redis Pub/Sub |
+| **G2** | Auto AI Innings Summary (3 Highlights) | ✅ Complete | Automatically generated on Innings 1 & Innings 2 completion via strict JSON Schema LLM + Stage 4 verification, rendering 3 grounded highlights with clickable `Ov X.Y · #<seq>` chips |
+| **Bonus 1** | Web Push Wicket Notifications (VAPID) | ✅ Complete | Single-writer wicket push alerts (`web-push` + VAPID enabled across both instances), `410`/`404` auto-prune, header Wicket Alerts toggle (zero auto-prompt on load) |
+| **Bonus 2** | Installable Offline PWA Scorecard | ✅ Complete | `vite-plugin-pwa` (`injectManifest` custom `/sw.js`), precached shell + `localStorage` scorecard snapshot, true full-page offline reload without Chrome dinosaur error, and auto `wss://` resync online |
+| **Bonus 3** | Voice "Ask the Match" + Read Aloud | ✅ Complete | Browser Web Speech API microphone input routing transcripts through the full Stage 1–4 grounded verifier + optional `speechSynthesis` "Read aloud" toggle |
 
 ---
 
-## Exact HTTP & WebSocket Endpoints
+## Tech Stack & Live Production Setup
 
-| Method & Path | Auth | Summary |
+- **Frontend (Vercel):** React 19, TypeScript, Vite, Tailwind CSS, `vite-plugin-pwa` (`client/vercel.json` serves `/sw.js` with `no-cache` and SPA fallback rewrites).
+- **Backend (Azure VM — Ubuntu + Docker Compose):**
+  - **Caddy 2 (`Caddyfile`):** Automatic Let's Encrypt HTTPS/`wss://` termination, HSTS/security headers, and active health-checked round-robin load balancing across both backend replicas.
+  - **2 Node.js + Express + raw `ws` Containers (`server/Dockerfile`):** `backend-1` (`INSTANCE_ID=ec2-1`, `RUN_DEMO_SIMULATOR=true`) and `backend-2` (`INSTANCE_ID=ec2-2`, `RUN_DEMO_SIMULATOR=false`), with Postgres advisory-locked startup migrations + idempotent seeding.
+  - **Redis 7 + PostgreSQL 16 (Drizzle ORM):** Co-located on an internal-only Docker network (zero public DB/Redis ports exposed) for Redis Pub/Sub fan-out, hot replay caching, Lua rate limits, distributed locks, and ACID match persistence.
+- **AI Backbone (Provider-Agnostic OpenAI-Compatible Client in `server/src/config/ai.ts`):**
+  - **Smart LLM (Ask the Match & G2 Summaries):** Groq `openai/gpt-oss-120b` → fallback `qwen/qwen3.8-27b`.
+  - **Fast LLM (Live Ball Commentary & Tier-3 Gray-Zone Escalation):** NVIDIA NIM `nvidia/nemotron-3.5-super-vl-120b-a12b` → fallback `nvidia/nemotron-3.5-lightning-30b-a3b`.
+  - **Moderation (Layer 2 Fail-Closed):** OpenAI `omni-moderation-latest` (after ~0ms Layer 1 English/Hinglish/Devanagari filter).
+
+---
+
+## Local Setup & Environment Variables
+
+### Prerequisites
+- Node.js 20+ (tested on Node 22/24), npm, and Docker Desktop (for local Redis)
+- PostgreSQL 16 or a Neon Postgres database URL
+
+### Quickstart
+```bash
+# 1. Start local Redis via Docker
+docker compose up -d redis
+
+# 2. Install workspace dependencies
+npm install
+
+# 3. Configure environment files (see templates below — never commit .env or .env.prod)
+cp .env.example .env
+cp client/.env.example client/.env
+
+# 4. Run Drizzle migrations & idempotent seed (creates fan/admin accounts + demo & ind-aus-t20)
+npm run db:migrate
+npm run db:seed
+
+# 5. Start backend (http://localhost:4000) and frontend (http://localhost:5173) in two terminals
+npm run dev:server
+npm run dev:client
+
+# 6. Run automated verification suite (unit, API integration, WS replay/load & G1 2-instance tests)
+npm test
+```
+
+- **Local Env Template:** [`.env.example`](.env.example) (and [`client/.env.example`](client/.env.example))
+- **Production Docker Env Template:** [`.env.prod.example`](.env.prod.example) + secret generator `node scripts/generate-prod-secrets.mjs`
+- **Local G1 2-Instance Scaling Test:** `docker compose --profile scale up --build` (runs `server-1` leader on `:4001` and `server-2` replica on `:4002` sharing Redis Pub/Sub)
+
+---
+
+## Core API & WebSocket Endpoints
+
+| Method & Path | Auth | Behavior |
 | --- | --- | --- |
-| `GET /api/health` | Public | Returns `{ status, db, redis, demoActive, instanceId }` |
-| `POST /api/auth/signup` | Public | Creates `fan` account (`201`, duplicate `409`) |
-| `POST /api/auth/login` | Public | Verifies credentials (`200`, invalid `401`) |
-| `GET /api/matches` | Public | Lists all matches with live state |
-| `GET /api/matches/:id/balls?since=<seq>` | Public | Ordered balls (`cycleReset: true` if `since` is from an older cycle) |
-| `POST /api/matches/:id/predictions` | Bearer JWT | Lock prediction `{ over, bucket }` (`201`, locked/duplicate `409`) |
-| `GET /api/matches/:id/predictions` | Bearer JWT | Authenticated user's predictions for current match cycle |
-| `GET /api/matches/:id/leaderboard` | Public | Points + exact/near hit rankings (cycle + all-time) |
-| `GET /api/matches/:id/chat` | Public | Recent 50 approved chat messages (chronological) |
-| `POST /api/matches/:id/chat` | Bearer JWT | Rate limit (`429`) → Fail-closed moderation (`422`) → Neon + WS (`201`) |
-| `POST /api/matches/:id/ask` | Public / JWT | 4-stage grounded Q&A (`200`, abusive question `422`) |
-| `POST /api/matches/:id/simulate` | Admin JWT | Admin delivery push (`401` / `403` / `201`) via single-writer lock |
-| `GET /api/push/vapid-public-key` | Public | Returns `{ publicKey, enabled }` for Web Push subscription |
-| `POST /api/push/subscribe` | Public / JWT | Upserts browser Web Push subscription into `push_subscriptions` (`201`) |
-| `DELETE /api/push/unsubscribe` | Public | Removes push subscription by endpoint (`200`) |
-| `WS /ws?matchId=<id>&since=<seq>` | Public | Raw WebSocket stream with `replaying → live` catch-up protocol |
+| `GET /api/health` | Public | `{ status, db, redis, demoActive, instanceId }` |
+| `POST /api/auth/signup` / `POST /api/auth/login` | Public (IP rate-limited) | Signup (`201`/`409`) & Login (`200`/`401`) returning Bearer JWT |
+| `GET /api/matches` | Public | Lists matches (`demo`, `ind-aus-t20`) with live scoreboard state |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | Ordered deliveries with `cycleReset` handling |
+| `POST` / `GET /api/matches/:id/predictions` | Bearer JWT | Lock upcoming/lookahead over (`201`/`409`) & list user picks |
+| `GET /api/matches/:id/leaderboard` | Public | Live rankings persisted across cycle rollovers |
+| `GET` / `POST /api/matches/:id/chat` | Public / Bearer JWT | Recent 50 approved messages; post (`201`, `422` moderated, `429` rate-limited) |
+| `POST /api/matches/:id/ask` | Public / Bearer JWT | 4-stage grounded Q&A (`200` with `citations`, `422` moderated) |
+| `POST /api/matches/:id/simulate` | Admin JWT | Admin delivery push (`401`/`403`/`201`) |
+| `GET /api/push/vapid-public-key` & `POST`/`DELETE /api/push/*` | Public / Bearer JWT | Web Push VAPID public key, subscribe (`201`), unsubscribe (`200`) |
+| `WS /ws?matchId=<id>&since=<seq>` | Public | Raw WebSocket live stream with race-free catch-up replay |
 
 ---
 
 ## AI Usage Log
 
-| Area | Tool / Model Used | How It Was Used | Human / Automated Verification |
+| Stage | AI Tool(s) Used | How It Was Used | Real Bugs Caught & Fixed via Testing / Live E2E |
 | --- | --- | --- | --- |
-| Architecture & Code Implementation | Antigravity AI Assistant | Scaffolded monorepo, Drizzle schema, cricket engine, raw `ws` replay state machine, Redis Lua rate limiter, 4-stage AI verifier, React + Tailwind client, and Vitest test suite | Verified with `tsc --noEmit`, production `vite build` & `tsc` builds, Neon Postgres migrations, local Docker Redis, and full automated Vitest suite (unit, API integration, WS replay race, 50-client load, and 2-instance G1 scaling tests) |
-| Runtime Ball Commentary, Ask the Match & G2 3-Highlights | Provider-agnostic OpenAI-compatible adapter (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` → `openai/gpt-oss-safeguard-20b`) | Live 4-model Groq probe, strict JSON Schema mode, automatic failover, and deterministic Stage 4 citation & numeric reconciliation verification (including 3-highlight innings summaries) | Automated unit & integration tests + live Groq probes validate citation existence, 3-highlight grounding, numeric drift rejection, single-retry recovery, and fail-closed `insufficient_evidence` refusal |
-| Runtime Chat Moderation | Layer 1 local filter (`obscenity` + English/Hindi/Hinglish/Devanagari dictionaries) + Layer 2 (`openai` `omni-moderation-latest` or `llm-fast`) | Fail-closed abuse blocking before DB insert or WS broadcast | Automated tests confirm English, obfuscated, and Hindi/Hinglish profanity returns `422` and never touches Neon DB or WebSocket listeners |
-| Phase 2A Bonuses (Web Push, Offline PWA, Voice Ask) | `web-push` (VAPID), `vite-plugin-pwa` (`injectManifest` + Workbox), Web Speech API + Speech Synthesis | Single-writer wicket push notifications with 410 pruning, unified Service Worker (`sw.ts`) offline scorecard caching, and voice Q&A routed through Stage 1–4 verification | Verified via Vitest integration tests (push CRUD + wicket dispatch + 410 prune), production `vite build` / `vite preview`, and live Chrome E2E including full offline page reload |
-| Phase 2B Broadcast UI & Pre-Deploy Hardening | Google Stitch design tokens + Antigravity AI Assistant | Skin-only brushed-silver desktop (`1440×900`) & mobile (`390×844`) layout, 3.0s Cover Drive SVG/CSS `BatterClip`, Over 5 → Over 1 lookahead pre-prediction, Stage 4 Innings 2 `battingTeam` guard, `0.0.0.0` + `trust proxy` + WS `1001` graceful shutdown, credential-safe error logging | Verified via full Vitest suite, `tsc --noEmit`, production `vite build` (`sw.js` excluding `*.mp4`), and live Chrome E2E across desktop `1440×900`, mobile `390×844`, offline PWA reload, and Innings 2 `"Score now?"` checks |
+| Architecture & Core Engineering | Gemini / Antigravity | Designed Drizzle schema, cricket rules engine, raw `ws` replay state machine, Redis Lua rate limiter, 4-stage AI verifier, Docker/Caddy production stack, and 60-test Vitest suite | Fixed Neon idle/active `ECONNRESET` & transient `ENOTFOUND` crashes with Redis-first hot replay + `withDbRetry` + pool error handlers; added Postgres advisory lock in `bootstrap.ts` to eliminate 2-container migration races |
+| Live AI Grounding & Commentary | Groq (`gpt-oss-120b`), NVIDIA NIM (`nemotron-3.5`), OpenAI Moderation | Runtime grounded Q&A, 3-highlight innings recaps, async ball commentary, and fail-closed Layer 2/3 moderation | Caught & fixed off-by-one Cricbuzz ball labels (`Over 3.4` → `Ov 2.4`), Innings 2 `"Score now?"` misattributing `bowlingTeam` instead of `battingTeam` (added Stage 2 role fields + Stage 4 team check), dismissed-batter modulo recycling, false-duck wicket summaries (`dismissedBatterTotalRuns`), NVIDIA NIM `reasoning_budget` & glued-sentence cleanup, and production `.env` reload on Azure containers |
+| UI & Real-Time UX | Google Stitch + Antigravity | Created brushed-silver single-viewport (`1440×900`) desktop layout, `390×844` mobile tab shell, and looping 3.0s Cover Drive SVG `BatterClip` | Caught & fixed Over 5 → Over 1 prediction lockouts and rollover flicker by implementing shared `getNextPredictableTarget` lookahead (`Inn 2 · Over 1` / `Next Match · Over 1`) and post-commit `predictions_scored` + `leaderboard_update` broadcasts |
