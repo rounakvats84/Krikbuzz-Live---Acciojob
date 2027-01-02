@@ -1,0 +1,125 @@
+{
+  "benchmark": "03-lua-ratelimit",
+  "environment": {
+    "timestampIso": "2027-01-02T08:58:51.753Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "cpuModel": "Intel(R) Core(TM) Ultra 5 225H",
+    "logicalCores": 14,
+    "totalMemoryGb": 15.44,
+    "postgresVersion": "PostgreSQL 16.16",
+    "redisVersion": "Redis 7.4.12"
+  },
+  "config": {
+    "users": 25,
+    "concurrentRequestsPerUser": 20,
+    "totalConcurrentRequests": 500,
+    "rateLimitRule": "5 messages / 10s sliding window per user"
+  },
+  "pureRedisLuaSteadyStateSingleOpMs": {
+    "count": 500,
+    "minMs": 0.324,
+    "meanMs": 0.745,
+    "p50Ms": 0.708,
+    "p95Ms": 1.168,
+    "p99Ms": 1.702,
+    "maxMs": 4.189,
+    "stdDevMs": 0.33,
+    "opsPerSec": 1338.65,
+    "totalMs": 373.51
+  },
+  "pureRedisLuaConcurrency": {
+    "totalAllowed": 125,
+    "totalRejected": 375,
+    "expectedAllowed": 125,
+    "expectedRejected": 375,
+    "raceConditionLeakageCount": 0,
+    "raceConditionLeakagePct": 0,
+    "underLimitCount": 0,
+    "allRequestsMs": {
+      "count": 500,
+      "minMs": 1.369,
+      "meanMs": 4.702,
+      "p50Ms": 4.559,
+      "p95Ms": 8.575,
+      "p99Ms": 9.069,
+      "maxMs": 9.152,
+      "stdDevMs": 2.394,
+      "opsPerSec": 48894.5,
+      "totalMs": 10.23
+    },
+    "allowedRequestsMs": {
+      "count": 125,
+      "minMs": 1.511,
+      "meanMs": 4.82,
+      "p50Ms": 4.671,
+      "p95Ms": 8.635,
+      "p99Ms": 9.104,
+      "maxMs": 9.152,
+      "stdDevMs": 2.424,
+      "opsPerSec": 12223.62,
+      "totalMs": 10.23
+    },
+    "rejectedRequestsMs": {
+      "count": 375,
+      "minMs": 1.369,
+      "meanMs": 4.662,
+      "p50Ms": 4.509,
+      "p95Ms": 8.529,
+      "p99Ms": 8.804,
+      "maxMs": 9.069,
+      "stdDevMs": 2.382,
+      "opsPerSec": 36670.87,
+      "totalMs": 10.23
+    }
+  },
+  "twoInstanceHttpBurst": {
+    "instance1Requests": 250,
+    "instance2Requests": 250,
+    "http201Allowed": 125,
+    "http429Rejected": 375,
+    "otherStatusCount": 0,
+    "persistedChatRowsInPostgres": 125,
+    "usersWithExact5Allowed": 25,
+    "raceConditionLeakageCount": 0,
+    "raceConditionLeakagePct": 0,
+    "http429RejectionLatencyMs": {
+      "count": 375,
+      "minMs": 193.784,
+      "meanMs": 245.651,
+      "p50Ms": 240.612,
+      "p95Ms": 292.627,
+      "p99Ms": 293.049,
+      "maxMs": 293.071,
+      "stdDevMs": 37.123,
+      "opsPerSec": 804.7,
+      "totalMs": 466.01
+    },
+    "http201AcceptedLatencyMs": {
+      "count": 125,
+      "minMs": 353.598,
+      "meanMs": 417.222,
+      "p50Ms": 428.931,
+      "p95Ms": 441.68,
+      "p99Ms": 442.339,
+      "maxMs": 442.878,
+      "stdDevMs": 27.295,
+      "opsPerSec": 268.23,
+      "totalMs": 466.01
+    },
+    "allHttpRequestsMs": {
+      "count": 500,
+      "minMs": 193.784,
+      "meanMs": 288.544,
+      "p50Ms": 287.352,
+      "p95Ms": 438.765,
+      "p99Ms": 441.845,
+      "maxMs": 442.878,
+      "stdDevMs": 82.093,
+      "opsPerSec": 1072.93,
+      "totalMs": 466.01
+    }
+  }
+}

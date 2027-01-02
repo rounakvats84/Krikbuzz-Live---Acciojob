@@ -1,0 +1,214 @@
+{
+  "benchmark": "01-replay-cache",
+  "environment": {
+    "timestampIso": "2027-01-02T08:58:39.440Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "cpuModel": "Intel(R) Core(TM) Ultra 5 225H",
+    "logicalCores": 14,
+    "totalMemoryGb": 15.44,
+    "postgresVersion": "PostgreSQL 16.16",
+    "redisVersion": "Redis 7.4.12"
+  },
+  "config": {
+    "activeCycleBallCount": 240,
+    "historicalCycleBallCount": 60,
+    "warmupIterations": 50,
+    "timedIterations": 500,
+    "databaseTarget": "local-docker-postgres-16",
+    "redisTarget": "local-docker-redis-7"
+  },
+  "scenarios": {
+    "incrementalCatchup20Balls": {
+      "postgresDirect": {
+        "count": 500,
+        "minMs": 2.444,
+        "meanMs": 3.402,
+        "p50Ms": 3.192,
+        "p95Ms": 4.997,
+        "p99Ms": 6.452,
+        "maxMs": 6.889,
+        "stdDevMs": 0.762,
+        "opsPerSec": 293.73,
+        "totalMs": 1702.26
+      },
+      "redisHotReplayAppPath": {
+        "count": 500,
+        "minMs": 1.633,
+        "meanMs": 2.381,
+        "p50Ms": 2.212,
+        "p95Ms": 3.467,
+        "p99Ms": 5.989,
+        "maxMs": 6.547,
+        "stdDevMs": 0.719,
+        "opsPerSec": 419.7,
+        "totalMs": 1191.34
+      },
+      "redisZrangeByScorePure": {
+        "count": 500,
+        "minMs": 0.441,
+        "meanMs": 0.769,
+        "p50Ms": 0.705,
+        "p95Ms": 1.173,
+        "p99Ms": 1.86,
+        "maxMs": 4.094,
+        "stdDevMs": 0.296,
+        "opsPerSec": 1297.67,
+        "totalMs": 385.31
+      },
+      "appPathReductionPct": {
+        "p50": 30.7,
+        "p95": 30.62,
+        "mean": 30.01
+      },
+      "zrangeByScoreReductionPct": {
+        "p50": 77.91,
+        "p95": 76.53,
+        "mean": 77.4
+      }
+    },
+    "freshJoin240Balls": {
+      "postgresDirect": {
+        "count": 500,
+        "minMs": 2.366,
+        "meanMs": 3.659,
+        "p50Ms": 3.485,
+        "p95Ms": 5.364,
+        "p99Ms": 7.154,
+        "maxMs": 10.717,
+        "stdDevMs": 0.979,
+        "opsPerSec": 273.16,
+        "totalMs": 1830.45
+      },
+      "redisHotReplayAppPath": {
+        "count": 500,
+        "minMs": 1.409,
+        "meanMs": 2.594,
+        "p50Ms": 2.384,
+        "p95Ms": 4.068,
+        "p99Ms": 6.862,
+        "maxMs": 8.111,
+        "stdDevMs": 0.928,
+        "opsPerSec": 385.28,
+        "totalMs": 1297.77
+      },
+      "reductionPct": {
+        "p50": 31.59,
+        "p95": 24.16,
+        "mean": 29.11
+      }
+    },
+    "alreadySyncedReconnect0Missed": {
+      "postgresDirect": {
+        "count": 500,
+        "minMs": 2.306,
+        "meanMs": 3.393,
+        "p50Ms": 3.222,
+        "p95Ms": 5.071,
+        "p99Ms": 6.12,
+        "maxMs": 7.446,
+        "stdDevMs": 0.792,
+        "opsPerSec": 294.59,
+        "totalMs": 1697.27
+      },
+      "redisFastPath1": {
+        "count": 500,
+        "minMs": 0.286,
+        "meanMs": 0.603,
+        "p50Ms": 0.584,
+        "p95Ms": 0.876,
+        "p99Ms": 1.13,
+        "maxMs": 2.442,
+        "stdDevMs": 0.183,
+        "opsPerSec": 1655.25,
+        "totalMs": 302.07
+      },
+      "reductionPct": {
+        "p50": 81.87,
+        "p95": 82.73,
+        "mean": 82.23
+      }
+    }
+  },
+  "microBenchmarks": {
+    "atomicRedisLuaG2SummaryMerge": {
+      "count": 500,
+      "minMs": 0.324,
+      "meanMs": 0.569,
+      "p50Ms": 0.529,
+      "p95Ms": 0.891,
+      "p99Ms": 1.186,
+      "maxMs": 1.59,
+      "stdDevMs": 0.171,
+      "opsPerSec": 1755.31,
+      "totalMs": 284.85
+    },
+    "perMatchDistributedLockRoundTrip": {
+      "count": 200,
+      "minMs": 0.611,
+      "meanMs": 1.12,
+      "p50Ms": 1.045,
+      "p95Ms": 1.86,
+      "p99Ms": 2.277,
+      "maxMs": 2.977,
+      "stdDevMs": 0.385,
+      "opsPerSec": 890.92,
+      "totalMs": 224.49
+    }
+  },
+  "postgresExplainAnalyze": {
+    "ballsByMatchCycleSeq": {
+      "nodeTypes": [
+        "Index Scan"
+      ],
+      "indexesUsed": [
+        "balls_match_cycle_seq_idx"
+      ],
+      "hasSeqScan": false,
+      "planningTimeMs": 0.083,
+      "executionTimeMs": 0.083,
+      "sharedHitBlocks": 14,
+      "sharedReadBlocks": 0
+    },
+    "predictionsUniqueUserOver": {
+      "nodeTypes": [
+        "Index Scan"
+      ],
+      "indexesUsed": [
+        "predictions_settle_idx"
+      ],
+      "hasSeqScan": false,
+      "planningTimeMs": 0.315,
+      "executionTimeMs": 0.05,
+      "sharedHitBlocks": 21,
+      "sharedReadBlocks": 0
+    },
+    "predictionsPendingSettlement": {
+      "nodeTypes": [
+        "Index Scan"
+      ],
+      "indexesUsed": [
+        "predictions_settle_idx"
+      ],
+      "hasSeqScan": false,
+      "planningTimeMs": 0.055,
+      "executionTimeMs": 0.029,
+      "sharedHitBlocks": 21,
+      "sharedReadBlocks": 0
+    }
+  },
+  "retentionSweepProof": {
+    "ballsBeforeSweep": 300,
+    "ballsAfterSweep": 270,
+    "ballsPruned": 30,
+    "predictionsBeforeSweep": 250,
+    "predictionsAfterSweep": 150,
+    "preSubmittedNextCyclePredictionsPreserved": 50,
+    "boundedActiveWindowNote": "At 1 ball / 3s (~28,800 balls/day, ~480 cycles/day), retention sweep caps demo table size to <= 3 recent cycles (~180 balls) vs ~1.15M unbounded rows over 40 days (99.98% row reduction).",
+    "estimated40DayUnboundedBalls": 1152000,
+    "boundedDemoBallsMax": 180,
+    "projected40DayReductionPct": 99.98
+  }
+}

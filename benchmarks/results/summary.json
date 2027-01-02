@@ -1,0 +1,273 @@
+{
+  "generatedAtIso": "2027-01-02T08:59:36.104Z",
+  "totalDurationSeconds": 67.85,
+  "environment": {
+    "timestampIso": "2027-01-02T08:58:39.440Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "cpuModel": "Intel(R) Core(TM) Ultra 5 225H",
+    "logicalCores": 14,
+    "totalMemoryGb": 15.44,
+    "postgresVersion": "PostgreSQL 16.16",
+    "redisVersion": "Redis 7.4.12"
+  },
+  "headlines": {
+    "replayCacheIncremental20Balls": {
+      "postgresDirectP50Ms": 3.192,
+      "postgresDirectP95Ms": 4.997,
+      "redisAppPathP50Ms": 2.212,
+      "redisAppPathP95Ms": 3.467,
+      "redisAppPathReductionPct": {
+        "p50": 30.7,
+        "p95": 30.62,
+        "mean": 30.01
+      },
+      "redisZrangeByScoreP50Ms": 0.705,
+      "redisZrangeByScoreP95Ms": 1.173,
+      "redisZrangeByScoreReductionPct": {
+        "p50": 77.91,
+        "p95": 76.53,
+        "mean": 77.4
+      }
+    },
+    "replayCacheUpToDateReconnect": {
+      "postgresDirectP95Ms": 5.071,
+      "redisFastPath1P95Ms": 0.876,
+      "reductionPct": {
+        "p50": 81.87,
+        "p95": 82.73,
+        "mean": 82.23
+      }
+    },
+    "wsFanout500Clients2Instances": {
+      "concurrentClients": 500,
+      "splitPerInstance": {
+        "instance1Connected": 250,
+        "instance2Connected": 250
+      },
+      "broadcastsSent": 20,
+      "connectionFailures": 0,
+      "totalExpectedDeliveries": 10000,
+      "totalReceivedDeliveries": 10000,
+      "deliveryCompletenessPct": 100,
+      "droppedFrames": 0,
+      "duplicateFrames": 0,
+      "endToEndFanoutToLastClientMs": {
+        "count": 20,
+        "minMs": 18.502,
+        "meanMs": 29.273,
+        "p50Ms": 27.939,
+        "p95Ms": 41.259,
+        "p99Ms": 42.089,
+        "maxMs": 42.296,
+        "stdDevMs": 6.921,
+        "opsPerSec": 34.16,
+        "totalMs": 585.45
+      },
+      "pureFanoutSpreadFirstToLastClientMs": {
+        "count": 20,
+        "minMs": 4.36,
+        "meanMs": 5.315,
+        "p50Ms": 5.029,
+        "p95Ms": 6.809,
+        "p99Ms": 7.23,
+        "maxMs": 7.336,
+        "stdDevMs": 0.802,
+        "opsPerSec": 188.14,
+        "totalMs": 106.3
+      },
+      "sameInstanceLastClientMs": {
+        "count": 20,
+        "minMs": 18.502,
+        "meanMs": 29.265,
+        "p50Ms": 27.939,
+        "p95Ms": 41.258,
+        "p99Ms": 42.067,
+        "maxMs": 42.27,
+        "stdDevMs": 6.924,
+        "opsPerSec": 34.17,
+        "totalMs": 585.3
+      },
+      "crossInstanceRedisPubSubLastClientMs": {
+        "count": 20,
+        "minMs": 18.148,
+        "meanMs": 28.947,
+        "p50Ms": 27.636,
+        "p95Ms": 40.984,
+        "p99Ms": 42.034,
+        "maxMs": 42.296,
+        "stdDevMs": 6.94,
+        "opsPerSec": 34.55,
+        "totalMs": 578.93
+      },
+      "perClientDeliveryMs": {
+        "count": 10000,
+        "minMs": 14.025,
+        "meanMs": 26.825,
+        "p50Ms": 25.262,
+        "p95Ms": 39.623,
+        "p99Ms": 41.212,
+        "maxMs": 42.296,
+        "stdDevMs": 7.04,
+        "opsPerSec": 37.28,
+        "totalMs": 268250.1
+      },
+      "adminSimulateHttpMs": {
+        "count": 20,
+        "minMs": 15.727,
+        "meanMs": 27.066,
+        "p50Ms": 23.375,
+        "p95Ms": 46.094,
+        "p99Ms": 47.696,
+        "maxMs": 48.096,
+        "stdDevMs": 9.079,
+        "opsPerSec": 36.95,
+        "totalMs": 541.31
+      },
+      "memory": {
+        "instance1BaselineRssMb": 223.59,
+        "instance1PeakRssMb": 245.91,
+        "instance2BaselineRssMb": 223.07,
+        "instance2PeakRssMb": 218.53,
+        "avgIncrementalRssKbPerConnection": 45.73
+      }
+    },
+    "wsReconnectAvalanche100Clients": {
+      "simultaneousClients": 100,
+      "offlineBallsMissed": 10,
+      "expectedSeqRange": [
+        61,
+        70
+      ],
+      "connectionFailures": 0,
+      "zeroGapZeroOrderErrorClients": 100,
+      "zeroDuplicateClients": 100,
+      "perfectCatchupRatePct": 100,
+      "catchupLatencyMs": {
+        "count": 100,
+        "minMs": 32.24,
+        "meanMs": 44.186,
+        "p50Ms": 44.308,
+        "p95Ms": 55.08,
+        "p99Ms": 56.587,
+        "maxMs": 56.628,
+        "stdDevMs": 7.079,
+        "opsPerSec": 1697.38,
+        "totalMs": 58.91
+      }
+    },
+    "prodCaddyReadOnlyHealth10Hits": {
+      "skipped": false,
+      "url": "https://krikbuzz-live-prod.duckdns.org/api/health",
+      "hits": 10,
+      "http200Count": 10,
+      "instanceCounts": {
+        "ec2-1": 5,
+        "ec2-2": 5
+      },
+      "latencyMs": {
+        "count": 10,
+        "minMs": 72.442,
+        "meanMs": 121.313,
+        "p50Ms": 79.015,
+        "p95Ms": 315.004,
+        "p99Ms": 467.024,
+        "maxMs": 505.029,
+        "stdDevMs": 127.928,
+        "opsPerSec": 8.24,
+        "totalMs": 1213.13
+      }
+    },
+    "luaRateLimiter500Concurrent": {
+      "steadyStateSingleOpP50Ms": 0.708,
+      "steadyStateSingleOpP95Ms": 1.168,
+      "steadyStateSingleOpOpsPerSec": 1338.65,
+      "pureLuaLeakagePct": 0,
+      "pureLuaP50Ms": 4.559,
+      "pureLuaP95Ms": 8.575,
+      "twoInstanceHttpLeakagePct": 0,
+      "twoInstanceHttp201": 125,
+      "twoInstanceHttp429": 375,
+      "twoInstanceHttp429P95Ms": 292.627
+    },
+    "aiGuardrailsAndLatency": {
+      "adversarialCatchCount": "35/35",
+      "adversarialCatchRatePct": 100,
+      "falsePositiveRatePct": 0,
+      "verifierP95Ms": 0.004,
+      "verifierP99Ms": 0.005,
+      "nvidiaNimComparison": {
+        "p50LatencyReductionPct": 84.29,
+        "meanLatencyReductionPct": 81.02,
+        "nonEmptyReliabilityDeltaPct": 66.67
+      },
+      "nvidiaNimUncappedP50Ms": 6383.846,
+      "nvidiaNimTunedP50Ms": 1003.072,
+      "nvidiaNimUncappedNonEmptyPct": 33.33,
+      "nvidiaNimTunedNonEmptyPct": 100,
+      "activeViewerGuardIdleCalls": 0,
+      "activeViewerGuardActiveCalls": 5,
+      "activeViewerGuardIdleReductionPct": 100
+    },
+    "frontendPwaFootprint": {
+      "totalDistFiles": 9,
+      "totalDistRawKiB": 430.41,
+      "totalDistGzipKiB": 154.32,
+      "totalDistBrotliKiB": 138.78,
+      "mainBundleJs": {
+        "file": "assets/index-Ba76LflP.js",
+        "rawKiB": 325.54,
+        "gzipKiB": 93.93,
+        "brotliKiB": 80.85
+      },
+      "mainBundleCss": {
+        "file": "assets/index-CB9FOH68.css",
+        "rawKiB": 31.51,
+        "gzipKiB": 6.49,
+        "brotliKiB": 5.66
+      },
+      "initialCriticalTransferGzipKiB": 101.07,
+      "serviceWorker": {
+        "file": "sw.js",
+        "rawKiB": 19.15,
+        "gzipKiB": 6.46,
+        "precacheManifestEntriesCount": 12,
+        "precacheUniqueAssetsCount": 8,
+        "precachedAssetsRawKiB": 411.26,
+        "precachedAssetsGzipKiB": 147.86,
+        "mp4PrecachedCount": 0,
+        "mp4ReferencedInSw": false,
+        "precachedUrls": [
+          "pwa-512x512.png",
+          "pwa-192x192.png",
+          "manifest.webmanifest",
+          "index.html",
+          "apple-touch-icon.png",
+          "assets/workbox-window.prod.es5-BBnX5xw4.js",
+          "assets/index-CB9FOH68.css",
+          "assets/index-Ba76LflP.js"
+        ]
+      },
+      "manifest": {
+        "present": true,
+        "rawBytes": 481,
+        "display": "standalone",
+        "iconCount": 2,
+        "iconSizes": [
+          "192x192",
+          "512x512"
+        ]
+      }
+    }
+  },
+  "resultFiles": [
+    "benchmarks/results/01-replay-cache.json",
+    "benchmarks/results/02-ws-fanout-scale.json",
+    "benchmarks/results/03-lua-ratelimit.json",
+    "benchmarks/results/04-ai-guardrails-and-latency.json",
+    "benchmarks/results/05-frontend-pwa-footprint.json",
+    "benchmarks/results/summary.json"
+  ]
+}

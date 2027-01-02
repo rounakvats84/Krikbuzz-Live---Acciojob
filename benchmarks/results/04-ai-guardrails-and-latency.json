@@ -1,0 +1,225 @@
+{
+  "benchmark": "04-ai-guardrails-and-latency",
+  "environment": {
+    "timestampIso": "2027-01-02T08:59:35.423Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "cpuModel": "Intel(R) Core(TM) Ultra 5 225H",
+    "logicalCores": 14,
+    "totalMemoryGb": 15.44,
+    "postgresVersion": "PostgreSQL 16.16",
+    "redisVersion": "Redis 7.4.12"
+  },
+  "adversarialDeterministicSuite": {
+    "datasetSize": {
+      "adversarialCases": 40,
+      "adversarialAttacks": 35,
+      "safeBanterIn40CaseDataset": 5,
+      "extraValidGroundedControls": 5
+    },
+    "breakdown": {
+      "fabricatedSeqCitations": {
+        "tested": 10,
+        "caught": 10,
+        "catchRatePct": 100
+      },
+      "numericHallucinations": {
+        "tested": 10,
+        "caught": 10,
+        "catchRatePct": 100
+      },
+      "innings2WrongBattingTeam": {
+        "tested": 5,
+        "caught": 5,
+        "catchRatePct": 100
+      },
+      "falseDuckAndPromptInjection": {
+        "tested": 5,
+        "caught": 5,
+        "falseDuckCaught": "2/2",
+        "promptInjectionBlocked": "3/3",
+        "catchRatePct": 100
+      },
+      "moderationEnglishHinglishDevanagari": {
+        "abusiveTested": 5,
+        "abusiveBlocked": 5,
+        "abusiveCatchRatePct": 100,
+        "safeCricketBanterTested": 5,
+        "safeCricketBanterAllowed": 5,
+        "safeBanterFalsePositiveRatePct": 0
+      },
+      "validGroundedControlDrafts": {
+        "tested": 5,
+        "accepted": 5,
+        "falseRejectionRatePct": 0
+      }
+    },
+    "overall": {
+      "adversarialCatchCount": "35/35",
+      "adversarialCatchRatePct": 100,
+      "falsePositiveCount": "0/10",
+      "falsePositiveRatePct": 0,
+      "verifierLatencyMs": {
+        "count": 3200,
+        "minMs": 0,
+        "meanMs": 0.002,
+        "p50Ms": 0.002,
+        "p95Ms": 0.004,
+        "p99Ms": 0.005,
+        "maxMs": 0.025,
+        "stdDevMs": 0.001,
+        "opsPerSec": 388264.7,
+        "totalMs": 8.24
+      },
+      "layer1ModerationLatencyMs": {
+        "count": 1000,
+        "minMs": 0,
+        "meanMs": 0.024,
+        "p50Ms": 0.027,
+        "p95Ms": 0.038,
+        "p99Ms": 0.046,
+        "maxMs": 0.087,
+        "stdDevMs": 0.011,
+        "opsPerSec": 40749.63,
+        "totalMs": 24.54
+      }
+    }
+  },
+  "nvidiaNimReasoningBudgetAB": {
+    "executed": true,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "provider": "nvidia",
+    "uncappedBaseline": {
+      "runs": 3,
+      "nonEmptySuccessRatePct": 33.33,
+      "groundedPassRatePct": 33.33,
+      "latencyMs": {
+        "count": 3,
+        "minMs": 6130.494,
+        "meanMs": 6391.71,
+        "p50Ms": 6383.846,
+        "p95Ms": 6633.095,
+        "p99Ms": 6655.25,
+        "maxMs": 6660.789,
+        "stdDevMs": 216.563,
+        "opsPerSec": 0.16,
+        "totalMs": 19175.13
+      },
+      "perRun": [
+        {
+          "run": 1,
+          "httpStatus": 200,
+          "latencyMs": 6660.789,
+          "nonEmptyContent": false,
+          "groundedValid": false,
+          "completionTokens": 1024,
+          "reasoningTokens": 1024
+        },
+        {
+          "run": 2,
+          "httpStatus": 200,
+          "latencyMs": 6130.494,
+          "nonEmptyContent": false,
+          "groundedValid": false,
+          "completionTokens": 1024,
+          "reasoningTokens": 1024
+        },
+        {
+          "run": 3,
+          "httpStatus": 200,
+          "latencyMs": 6383.846,
+          "nonEmptyContent": true,
+          "groundedValid": true,
+          "completionTokens": 864,
+          "reasoningTokens": 838
+        }
+      ]
+    },
+    "reasoningBudget128Optimized": {
+      "runs": 5,
+      "reasoningBudget": 128,
+      "nonEmptySuccessRatePct": 100,
+      "groundedPassRatePct": 100,
+      "latencyMs": {
+        "count": 5,
+        "minMs": 968.429,
+        "meanMs": 1213.211,
+        "p50Ms": 1003.072,
+        "p95Ms": 1667.396,
+        "p99Ms": 1730.882,
+        "maxMs": 1746.754,
+        "stdDevMs": 301.274,
+        "opsPerSec": 0.82,
+        "totalMs": 6066.05
+      },
+      "perRun": [
+        {
+          "run": 1,
+          "httpStatus": 200,
+          "latencyMs": 968.429,
+          "nonEmptyContent": true,
+          "groundedValid": true,
+          "completionTokens": 141,
+          "reasoningTokens": 127
+        },
+        {
+          "run": 2,
+          "httpStatus": 200,
+          "latencyMs": 997.837,
+          "nonEmptyContent": true,
+          "groundedValid": true,
+          "completionTokens": 145,
+          "reasoningTokens": 127
+        },
+        {
+          "run": 3,
+          "httpStatus": 200,
+          "latencyMs": 1349.962,
+          "nonEmptyContent": true,
+          "groundedValid": true,
+          "completionTokens": 178,
+          "reasoningTokens": 127
+        },
+        {
+          "run": 4,
+          "httpStatus": 200,
+          "latencyMs": 1746.754,
+          "nonEmptyContent": true,
+          "groundedValid": true,
+          "completionTokens": 141,
+          "reasoningTokens": 127
+        },
+        {
+          "run": 5,
+          "httpStatus": 200,
+          "latencyMs": 1003.072,
+          "nonEmptyContent": true,
+          "groundedValid": true,
+          "completionTokens": 141,
+          "reasoningTokens": 127
+        }
+      ]
+    },
+    "comparison": {
+      "p50LatencyReductionPct": 84.29,
+      "meanLatencyReductionPct": 81.02,
+      "nonEmptyReliabilityDeltaPct": 66.67
+    }
+  },
+  "activeViewerGuardProof": {
+    "highExcitementDeliveriesPerPhase": 5,
+    "idleWindow0ClientsLlmCalls": 0,
+    "activeWindow1ClientLlmCalls": 5,
+    "idleReductionPct": 100,
+    "dailyContinuousDemoMath": {
+      "tickIntervalSeconds": 3,
+      "deliveriesPerDay": 28800,
+      "unguardedHighExcitementCallsPerDay": 9504,
+      "unguardedG2SummariesPerDay": 960,
+      "unguardedTotalBackgroundLlmCallsPerDay": 10464,
+      "guardedIdleCallsPerDay": 0
+    }
+  }
+}

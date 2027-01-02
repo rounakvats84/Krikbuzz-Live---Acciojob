@@ -1,0 +1,364 @@
+{
+  "benchmark": "02-ws-fanout-scale",
+  "environment": {
+    "timestampIso": "2027-01-02T08:58:48.069Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "cpuModel": "Intel(R) Core(TM) Ultra 5 225H",
+    "logicalCores": 14,
+    "totalMemoryGb": 15.44,
+    "postgresVersion": "PostgreSQL 16.16",
+    "redisVersion": "Redis 7.4.12"
+  },
+  "config": {
+    "instances": [
+      {
+        "instanceId": "bench-1",
+        "port": 4001,
+        "runDemoSimulator": true
+      },
+      {
+        "instanceId": "bench-2",
+        "port": 4002,
+        "runDemoSimulator": false
+      }
+    ],
+    "tiers": [
+      100,
+      250,
+      500
+    ],
+    "broadcastsPerTier": 20,
+    "reconnectAvalancheClients": 100,
+    "reconnectOfflineBalls": 10
+  },
+  "fanoutTiers": [
+    {
+      "concurrentClients": 100,
+      "splitPerInstance": {
+        "instance1Connected": 50,
+        "instance2Connected": 50
+      },
+      "broadcastsSent": 20,
+      "connectionFailures": 0,
+      "totalExpectedDeliveries": 2000,
+      "totalReceivedDeliveries": 2000,
+      "deliveryCompletenessPct": 100,
+      "droppedFrames": 0,
+      "duplicateFrames": 0,
+      "endToEndFanoutToLastClientMs": {
+        "count": 20,
+        "minMs": 22.046,
+        "meanMs": 30.861,
+        "p50Ms": 30.477,
+        "p95Ms": 42.174,
+        "p99Ms": 44.593,
+        "maxMs": 45.198,
+        "stdDevMs": 6.078,
+        "opsPerSec": 32.4,
+        "totalMs": 617.22
+      },
+      "pureFanoutSpreadFirstToLastClientMs": {
+        "count": 20,
+        "minMs": 1.509,
+        "meanMs": 2.185,
+        "p50Ms": 2,
+        "p95Ms": 2.94,
+        "p99Ms": 3.88,
+        "maxMs": 4.115,
+        "stdDevMs": 0.605,
+        "opsPerSec": 457.59,
+        "totalMs": 43.71
+      },
+      "sameInstanceLastClientMs": {
+        "count": 20,
+        "minMs": 22.046,
+        "meanMs": 30.782,
+        "p50Ms": 30.477,
+        "p95Ms": 41.875,
+        "p99Ms": 44.43,
+        "maxMs": 45.068,
+        "stdDevMs": 6.081,
+        "opsPerSec": 32.49,
+        "totalMs": 615.64
+      },
+      "crossInstanceRedisPubSubLastClientMs": {
+        "count": 20,
+        "minMs": 21.831,
+        "meanMs": 30.403,
+        "p50Ms": 29.349,
+        "p95Ms": 42.174,
+        "p99Ms": 44.593,
+        "maxMs": 45.198,
+        "stdDevMs": 6.077,
+        "opsPerSec": 32.89,
+        "totalMs": 608.06
+      },
+      "perClientDeliveryMs": {
+        "count": 2000,
+        "minMs": 20.492,
+        "meanMs": 29.879,
+        "p50Ms": 29.183,
+        "p95Ms": 42.099,
+        "p99Ms": 44.843,
+        "maxMs": 45.198,
+        "stdDevMs": 6.107,
+        "opsPerSec": 33.47,
+        "totalMs": 59757.32
+      },
+      "adminSimulateHttpMs": {
+        "count": 20,
+        "minMs": 21.737,
+        "meanMs": 31.982,
+        "p50Ms": 29.066,
+        "p95Ms": 47.457,
+        "p99Ms": 58.098,
+        "maxMs": 60.759,
+        "stdDevMs": 9.109,
+        "opsPerSec": 31.27,
+        "totalMs": 639.63
+      },
+      "memory": {
+        "instance1BaselineRssMb": 223.59,
+        "instance1PeakRssMb": 221.63,
+        "instance2BaselineRssMb": 223.07,
+        "instance2PeakRssMb": 224.34,
+        "avgIncrementalRssKbPerConnection": 12.92
+      }
+    },
+    {
+      "concurrentClients": 250,
+      "splitPerInstance": {
+        "instance1Connected": 125,
+        "instance2Connected": 125
+      },
+      "broadcastsSent": 20,
+      "connectionFailures": 0,
+      "totalExpectedDeliveries": 5000,
+      "totalReceivedDeliveries": 5000,
+      "deliveryCompletenessPct": 100,
+      "droppedFrames": 0,
+      "duplicateFrames": 0,
+      "endToEndFanoutToLastClientMs": {
+        "count": 20,
+        "minMs": 18.351,
+        "meanMs": 28.23,
+        "p50Ms": 28.239,
+        "p95Ms": 38.224,
+        "p99Ms": 40.716,
+        "maxMs": 41.339,
+        "stdDevMs": 5.714,
+        "opsPerSec": 35.42,
+        "totalMs": 564.6
+      },
+      "pureFanoutSpreadFirstToLastClientMs": {
+        "count": 20,
+        "minMs": 2.351,
+        "meanMs": 3.657,
+        "p50Ms": 3.64,
+        "p95Ms": 4.586,
+        "p99Ms": 5.47,
+        "maxMs": 5.691,
+        "stdDevMs": 0.713,
+        "opsPerSec": 273.44,
+        "totalMs": 73.14
+      },
+      "sameInstanceLastClientMs": {
+        "count": 20,
+        "minMs": 18.351,
+        "meanMs": 28.209,
+        "p50Ms": 28.239,
+        "p95Ms": 38.224,
+        "p99Ms": 40.716,
+        "maxMs": 41.339,
+        "stdDevMs": 5.724,
+        "opsPerSec": 35.45,
+        "totalMs": 564.19
+      },
+      "crossInstanceRedisPubSubLastClientMs": {
+        "count": 20,
+        "minMs": 17.53,
+        "meanMs": 27.555,
+        "p50Ms": 27.381,
+        "p95Ms": 37.175,
+        "p99Ms": 39.485,
+        "maxMs": 40.062,
+        "stdDevMs": 5.468,
+        "opsPerSec": 36.29,
+        "totalMs": 551.1
+      },
+      "perClientDeliveryMs": {
+        "count": 5000,
+        "minMs": 15.11,
+        "meanMs": 26.479,
+        "p50Ms": 26.38,
+        "p95Ms": 37.579,
+        "p99Ms": 40.169,
+        "maxMs": 41.339,
+        "stdDevMs": 5.675,
+        "opsPerSec": 37.77,
+        "totalMs": 132394.13
+      },
+      "adminSimulateHttpMs": {
+        "count": 20,
+        "minMs": 15.484,
+        "meanMs": 27.176,
+        "p50Ms": 26.249,
+        "p95Ms": 37.544,
+        "p99Ms": 38.547,
+        "maxMs": 38.798,
+        "stdDevMs": 5.875,
+        "opsPerSec": 36.8,
+        "totalMs": 543.53
+      },
+      "memory": {
+        "instance1BaselineRssMb": 223.59,
+        "instance1PeakRssMb": 224.21,
+        "instance2BaselineRssMb": 223.07,
+        "instance2PeakRssMb": 217.57,
+        "avgIncrementalRssKbPerConnection": 2.54
+      }
+    },
+    {
+      "concurrentClients": 500,
+      "splitPerInstance": {
+        "instance1Connected": 250,
+        "instance2Connected": 250
+      },
+      "broadcastsSent": 20,
+      "connectionFailures": 0,
+      "totalExpectedDeliveries": 10000,
+      "totalReceivedDeliveries": 10000,
+      "deliveryCompletenessPct": 100,
+      "droppedFrames": 0,
+      "duplicateFrames": 0,
+      "endToEndFanoutToLastClientMs": {
+        "count": 20,
+        "minMs": 18.502,
+        "meanMs": 29.273,
+        "p50Ms": 27.939,
+        "p95Ms": 41.259,
+        "p99Ms": 42.089,
+        "maxMs": 42.296,
+        "stdDevMs": 6.921,
+        "opsPerSec": 34.16,
+        "totalMs": 585.45
+      },
+      "pureFanoutSpreadFirstToLastClientMs": {
+        "count": 20,
+        "minMs": 4.36,
+        "meanMs": 5.315,
+        "p50Ms": 5.029,
+        "p95Ms": 6.809,
+        "p99Ms": 7.23,
+        "maxMs": 7.336,
+        "stdDevMs": 0.802,
+        "opsPerSec": 188.14,
+        "totalMs": 106.3
+      },
+      "sameInstanceLastClientMs": {
+        "count": 20,
+        "minMs": 18.502,
+        "meanMs": 29.265,
+        "p50Ms": 27.939,
+        "p95Ms": 41.258,
+        "p99Ms": 42.067,
+        "maxMs": 42.27,
+        "stdDevMs": 6.924,
+        "opsPerSec": 34.17,
+        "totalMs": 585.3
+      },
+      "crossInstanceRedisPubSubLastClientMs": {
+        "count": 20,
+        "minMs": 18.148,
+        "meanMs": 28.947,
+        "p50Ms": 27.636,
+        "p95Ms": 40.984,
+        "p99Ms": 42.034,
+        "maxMs": 42.296,
+        "stdDevMs": 6.94,
+        "opsPerSec": 34.55,
+        "totalMs": 578.93
+      },
+      "perClientDeliveryMs": {
+        "count": 10000,
+        "minMs": 14.025,
+        "meanMs": 26.825,
+        "p50Ms": 25.262,
+        "p95Ms": 39.623,
+        "p99Ms": 41.212,
+        "maxMs": 42.296,
+        "stdDevMs": 7.04,
+        "opsPerSec": 37.28,
+        "totalMs": 268250.1
+      },
+      "adminSimulateHttpMs": {
+        "count": 20,
+        "minMs": 15.727,
+        "meanMs": 27.066,
+        "p50Ms": 23.375,
+        "p95Ms": 46.094,
+        "p99Ms": 47.696,
+        "maxMs": 48.096,
+        "stdDevMs": 9.079,
+        "opsPerSec": 36.95,
+        "totalMs": 541.31
+      },
+      "memory": {
+        "instance1BaselineRssMb": 223.59,
+        "instance1PeakRssMb": 245.91,
+        "instance2BaselineRssMb": 223.07,
+        "instance2PeakRssMb": 218.53,
+        "avgIncrementalRssKbPerConnection": 45.73
+      }
+    }
+  ],
+  "reconnectAvalanche": {
+    "simultaneousClients": 100,
+    "offlineBallsMissed": 10,
+    "expectedSeqRange": [
+      61,
+      70
+    ],
+    "connectionFailures": 0,
+    "zeroGapZeroOrderErrorClients": 100,
+    "zeroDuplicateClients": 100,
+    "perfectCatchupRatePct": 100,
+    "catchupLatencyMs": {
+      "count": 100,
+      "minMs": 32.24,
+      "meanMs": 44.186,
+      "p50Ms": 44.308,
+      "p95Ms": 55.08,
+      "p99Ms": 56.587,
+      "maxMs": 56.628,
+      "stdDevMs": 7.079,
+      "opsPerSec": 1697.38,
+      "totalMs": 58.91
+    }
+  },
+  "productionCaddyReadOnlyCheck": {
+    "skipped": false,
+    "url": "https://krikbuzz-live-prod.duckdns.org/api/health",
+    "hits": 10,
+    "http200Count": 10,
+    "instanceCounts": {
+      "ec2-1": 5,
+      "ec2-2": 5
+    },
+    "latencyMs": {
+      "count": 10,
+      "minMs": 72.442,
+      "meanMs": 121.313,
+      "p50Ms": 79.015,
+      "p95Ms": 315.004,
+      "p99Ms": 467.024,
+      "maxMs": 505.029,
+      "stdDevMs": 127.928,
+      "opsPerSec": 8.24,
+      "totalMs": 1213.13
+    }
+  }
+}

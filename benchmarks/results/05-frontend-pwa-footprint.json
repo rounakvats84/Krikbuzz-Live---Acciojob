@@ -1,0 +1,155 @@
+{
+  "benchmark": "05-frontend-pwa-footprint",
+  "environment": {
+    "timestampIso": "2027-01-02T08:59:36.099Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "cpuModel": "Intel(R) Core(TM) Ultra 5 225H",
+    "logicalCores": 14,
+    "totalMemoryGb": 15.44
+  },
+  "summary": {
+    "totalDistFiles": 9,
+    "totalDistRawKiB": 430.41,
+    "totalDistGzipKiB": 154.32,
+    "totalDistBrotliKiB": 138.78,
+    "mainBundleJs": {
+      "file": "assets/index-Ba76LflP.js",
+      "rawKiB": 325.54,
+      "gzipKiB": 93.93,
+      "brotliKiB": 80.85
+    },
+    "mainBundleCss": {
+      "file": "assets/index-CB9FOH68.css",
+      "rawKiB": 31.51,
+      "gzipKiB": 6.49,
+      "brotliKiB": 5.66
+    },
+    "initialCriticalTransferGzipKiB": 101.07,
+    "serviceWorker": {
+      "file": "sw.js",
+      "rawKiB": 19.15,
+      "gzipKiB": 6.46,
+      "precacheManifestEntriesCount": 12,
+      "precacheUniqueAssetsCount": 8,
+      "precachedAssetsRawKiB": 411.26,
+      "precachedAssetsGzipKiB": 147.86,
+      "mp4PrecachedCount": 0,
+      "mp4ReferencedInSw": false,
+      "precachedUrls": [
+        "pwa-512x512.png",
+        "pwa-192x192.png",
+        "manifest.webmanifest",
+        "index.html",
+        "apple-touch-icon.png",
+        "assets/workbox-window.prod.es5-BBnX5xw4.js",
+        "assets/index-CB9FOH68.css",
+        "assets/index-Ba76LflP.js"
+      ]
+    },
+    "manifest": {
+      "present": true,
+      "rawBytes": 481,
+      "display": "standalone",
+      "iconCount": 2,
+      "iconSizes": [
+        "192x192",
+        "512x512"
+      ]
+    }
+  },
+  "assets": [
+    {
+      "relativePath": "apple-touch-icon.png",
+      "extension": ".png",
+      "rawBytes": 8659,
+      "rawKiB": 8.46,
+      "gzipBytes": 8608,
+      "gzipKiB": 8.41,
+      "brotliBytes": 8589,
+      "brotliKiB": 8.39
+    },
+    {
+      "relativePath": "assets/index-Ba76LflP.js",
+      "extension": ".js",
+      "rawBytes": 333351,
+      "rawKiB": 325.54,
+      "gzipBytes": 96180,
+      "gzipKiB": 93.93,
+      "brotliBytes": 82790,
+      "brotliKiB": 80.85
+    },
+    {
+      "relativePath": "assets/index-CB9FOH68.css",
+      "extension": ".css",
+      "rawBytes": 32267,
+      "rawKiB": 31.51,
+      "gzipBytes": 6644,
+      "gzipKiB": 6.49,
+      "brotliBytes": 5792,
+      "brotliKiB": 5.66
+    },
+    {
+      "relativePath": "assets/workbox-window.prod.es5-BBnX5xw4.js",
+      "extension": ".js",
+      "rawBytes": 5748,
+      "rawKiB": 5.61,
+      "gzipBytes": 2357,
+      "gzipKiB": 2.3,
+      "brotliBytes": 2087,
+      "brotliKiB": 2.04
+    },
+    {
+      "relativePath": "index.html",
+      "extension": ".html",
+      "rawBytes": 1285,
+      "rawKiB": 1.25,
+      "gzipBytes": 668,
+      "gzipKiB": 0.65,
+      "brotliBytes": 461,
+      "brotliKiB": 0.45
+    },
+    {
+      "relativePath": "manifest.webmanifest",
+      "extension": ".webmanifest",
+      "rawBytes": 481,
+      "rawKiB": 0.47,
+      "gzipBytes": 302,
+      "gzipKiB": 0.29,
+      "brotliBytes": 260,
+      "brotliKiB": 0.25
+    },
+    {
+      "relativePath": "pwa-192x192.png",
+      "extension": ".png",
+      "rawBytes": 9570,
+      "rawKiB": 9.35,
+      "gzipBytes": 9409,
+      "gzipKiB": 9.19,
+      "brotliBytes": 9396,
+      "brotliKiB": 9.18
+    },
+    {
+      "relativePath": "pwa-512x512.png",
+      "extension": ".png",
+      "rawBytes": 29767,
+      "rawKiB": 29.07,
+      "gzipBytes": 27237,
+      "gzipKiB": 26.6,
+      "brotliBytes": 26742,
+      "brotliKiB": 26.12
+    },
+    {
+      "relativePath": "sw.js",
+      "extension": ".js",
+      "rawBytes": 19608,
+      "rawKiB": 19.15,
+      "gzipBytes": 6620,
+      "gzipKiB": 6.46,
+      "brotliBytes": 5995,
+      "brotliKiB": 5.85
+    }
+  ]
+}
